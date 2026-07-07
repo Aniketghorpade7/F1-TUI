@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="F1 Dashboard screenshot placeholder">
+  <rect width="1280" height="720" fill="#0c0f15"/>
+  <rect x="32" y="32" width="1216" height="80" rx="12" fill="#141822" stroke="#67e8f9" stroke-width="2"/>
+  <text x="64" y="82" fill="#ffffff" font-family="monospace" font-size="34" font-weight="700">F1 DASHBOARD</text>
+  <rect x="32" y="136" width="592" height="392" rx="12" fill="#111827" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="656" y="136" width="592" height="392" rx="12" fill="#111827" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="32" y="552" width="592" height="112" rx="12" fill="#111827" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="656" y="552" width="592" height="112" rx="12" fill="#111827" stroke="#60a5fa" stroke-width="2"/>
+  <text x="64" y="188" fill="#67e8f9" font-family="monospace" font-size="24" font-weight="700">LEADERBOARD</text>
+  <text x="688" y="188" fill="#67e8f9" font-family="monospace" font-size="24" font-weight="700">DRIVER COMPARISON</text>
+  <text x="64" y="604" fill="#67e8f9" font-family="monospace" font-size="24" font-weight="700">WEATHER</text>
+  <text x="688" y="604" fill="#67e8f9" font-family="monospace" font-size="24" font-weight="700">SESSION INFO</text>
+</svg>
+
