@@ -36,13 +36,13 @@ add_executable(f1dash
     src/ui/components/leaderboard_component.cpp
     src/ui/components/main_component.cpp
     src/ui/components/session_selector_component.cpp
+    src/ui/components/standings_component.cpp
     src/ui/components/tab_bar_component.cpp
     src/ui/help_overlay.cpp
     src/ui/keymap.cpp
     src/ui/theme.cpp
     src/ui/widgets/comparison/comparison_widget.cpp
     src/ui/widgets/header/header_widget.cpp
-    src/ui/widgets/standings/standings_widget.cpp
     src/ui/widgets/weather/weather_widget.cpp)
 
 target_include_directories(f1dash PRIVATE include)

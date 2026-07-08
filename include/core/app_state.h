@@ -33,6 +33,7 @@ struct AppSnapshot {
     std::vector<models::PitStop> pit_stops;
     std::vector<models::DriverStanding> driver_standings;
     std::vector<models::ConstructorStanding> constructor_standings;
+    bool standings_ready{false};  // false until the season aggregation completes
     std::vector<std::pair<float, float>> track_coordinates;
     std::vector<models::Session> historical_sessions;
 };

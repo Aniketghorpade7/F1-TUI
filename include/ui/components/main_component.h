@@ -5,10 +5,10 @@
 #include "ui/components/footer_component.h"
 #include "ui/components/leaderboard_component.h"
 #include "ui/components/session_selector_component.h"
+#include "ui/components/standings_component.h"
 #include "ui/components/tab_bar_component.h"
 #include "ui/widgets/comparison/comparison_widget.h"
 #include "ui/widgets/header/header_widget.h"
-#include "ui/widgets/standings/standings_widget.h"
 #include "ui/widgets/weather/weather_widget.h"
 
 #include <ftxui/component/component_base.hpp>
@@ -53,12 +53,12 @@ private:
     std::shared_ptr<LeaderboardComponent> leaderboard_;
     std::shared_ptr<SessionSelectorComponent> selector_;
     std::shared_ptr<AnalyticsComponent> analytics_;
+    std::shared_ptr<StandingsComponent> standings_;
     std::shared_ptr<FooterComponent> footer_;
 
     widgets::HeaderWidget header_;
     widgets::ComparisonWidget comparison_;
     widgets::WeatherWidget weather_;
-    widgets::StandingsWidget standings_;
 };
 
 }  // namespace f1dash::ui

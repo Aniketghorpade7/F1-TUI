@@ -88,7 +88,8 @@ App::App() {
         {Endpoint::Position, seconds{12}, {}},
         {Endpoint::Intervals, seconds{6}, {}},
         {Endpoint::Location, seconds{0}, {}},
-        {Endpoint::SessionResult, seconds{0}, {}},
+        // SessionResult is not a per-session job: season standings are
+        // aggregated separately (fetch_next_standings) from spare budget.
     };
     if (const char* log_path = std::getenv("F1DASH_REQUEST_LOG")) {
         request_log_path_ = log_path;
@@ -154,9 +155,6 @@ bool App::network_pass(std::stop_token stop_token) {
     const auto now = std::chrono::steady_clock::now();
     Job* due = nullptr;
     for (auto& job : jobs_) {
-        if (job.endpoint == Endpoint::SessionResult && session_key == "latest") {
-            continue;
-        }
         if (job.next_due > now) {
             continue;
         }
@@ -165,7 +163,22 @@ bool App::network_pass(std::stop_token stop_token) {
         }
     }
 
-    if (due == nullptr || now < cooldown_until_) {
+    if (now < cooldown_until_) {
+        std::this_thread::sleep_for(k_idle_slice);
+        return false;
+    }
+
+    // No live/session job due: spend spare budget on the one-time season
+    // standings aggregation, so it never competes with on-screen data.
+    if (due == nullptr) {
+        maybe_queue_standings();
+        if (!standings_ready_ && !standings_queue_.empty()) {
+            wait_for_budget(stop_token);
+            if (stop_token.stop_requested()) {
+                return false;
+            }
+            return fetch_next_standings();
+        }
         std::this_thread::sleep_for(k_idle_slice);
         return false;
     }
@@ -247,7 +260,6 @@ bool App::execute_job(Job& job, const std::string& session_key) {
             query.emplace("date<", iso_add(*start, k_outline_start_offset_s + k_outline_window_s));
             break;
         }
-        case Endpoint::SessionResult: endpoint_path = "/session_result"; break;
     }
 
     state_.set_loading(true);
@@ -381,64 +393,124 @@ bool App::publish_snapshot(const std::string& session_key) {
     snapshot.historical_sessions = historical_sessions_;
     snapshot.is_historical = session_key != "latest";
 
-    if (session_key != "latest") {
-        if (const auto results = bodies_.find(Endpoint::SessionResult); results != bodies_.end()) {
-            try {
-                auto parsed = nlohmann::json::parse(results->second);
-                std::vector<models::DriverStanding> ds;
-                for (const auto& item : parsed) {
-                    models::DriverStanding standing;
-                    standing.position = item.value("position", 0);
-                    standing.points = static_cast<int>(item.value("points", 0.0));
-                    int drv_num = item.value("driver_number", 0);
-                    standing.driver_name = std::to_string(drv_num);
-                    for (const auto& d : snapshot.leaderboard) {
-                        if (d.driver_number == drv_num) {
-                            standing.driver_name = d.full_name;
-                            standing.team_name = d.team_name;
-                            break;
-                        }
-                    }
-                    ds.push_back(standing);
-                }
-                std::sort(ds.begin(), ds.end(), [](const auto& a, const auto& b) {
-                    return a.position < b.position;
-                });
-                snapshot.driver_standings = ds;
-            } catch (...) {}
-        }
+    // Keep a directory of driver identity/colour for the season aggregation to
+    // attribute points to names and teams.
+    for (const auto& d : snapshot.leaderboard) {
+        driver_directory_[d.driver_number] = d;
     }
 
-    if (snapshot.driver_standings.empty()) {
-        snapshot.driver_standings = {
-            {1, "Kimi Antonelli", "Mercedes", 179},
-            {2, "George Russell", "Mercedes", 154},
-            {3, "Lewis Hamilton", "Ferrari", 147},
-            {4, "Charles Leclerc", "Ferrari", 108},
-            {5, "Lando Norris", "McLaren", 97},
-            {6, "Oscar Piastri", "McLaren", 82},
-            {7, "Max Verstappen", "Red Bull Racing", 76},
-            {8, "Isack Hadjar", "Red Bull Racing", 52},
-            {9, "Pierre Gasly", "Alpine", 42},
-            {10, "Liam Lawson", "Racing Bulls", 39}
-        };
-    }
-
-    snapshot.constructor_standings = {
-        {1, "Mercedes", 333},
-        {2, "Ferrari", 255},
-        {3, "McLaren", 179},
-        {4, "Red Bull Racing", 128},
-        {5, "Alpine", 60},
-        {6, "Racing Bulls", 59},
-        {7, "Haas F1 Team", 21},
-        {8, "Williams", 11},
-        {9, "Audi", 6},
-        {10, "Aston Martin", 1}
-    };
+    snapshot.driver_standings = driver_standings_;
+    snapshot.constructor_standings = constructor_standings_;
+    snapshot.standings_ready = standings_ready_;
 
     state_.replace(std::move(snapshot));
     return true;
+}
+
+void App::maybe_queue_standings() {
+    if (standings_queued_ || historical_sessions_.empty()) {
+        return;
+    }
+    standings_queued_ = true;
+
+    std::tm tm{};
+    const std::time_t t = std::time(nullptr);
+    gmtime_r(&t, &tm);
+    const std::string year = std::to_string(tm.tm_year + 1900);
+    char now_iso[20];
+    std::strftime(now_iso, sizeof(now_iso), "%Y-%m-%dT%H:%M:%S", &tm);
+
+    // Current-year, already-run, points-paying sessions (Race + Sprint).
+    for (const auto& s : historical_sessions_) {
+        if (s.date_start.rfind(year, 0) != 0) {
+            continue;
+        }
+        if (s.date_start.substr(0, 19) > now_iso) {
+            continue;  // not yet run
+        }
+        if (s.session_name == "Race" || s.session_name == "Sprint") {
+            standings_queue_.push_back(std::to_string(s.session_key));
+        }
+    }
+    if (standings_queue_.empty()) {
+        standings_ready_ = true;  // nothing to aggregate; show empty tables, not a stuck spinner
+    }
+}
+
+bool App::fetch_next_standings() {
+    const auto key = standings_queue_.front();
+    standings_queue_.pop_front();
+
+    const auto started = std::chrono::steady_clock::now();
+    last_request_ = started;
+    request_times_.push_back(started);
+    log_request("/session_result");
+
+    try {
+        const auto body = api_client_.get("/session_result", {{"session_key", key}}).body;
+        const auto parsed = nlohmann::json::parse(body);
+        for (const auto& item : parsed) {
+            const int drv = item.value("driver_number", 0);
+            const int points = static_cast<int>(item.value("points", 0.0));
+            if (drv == 0 || points == 0) {
+                continue;
+            }
+            driver_points_[drv] += points;
+            const auto info = driver_directory_.find(drv);
+            if (info != driver_directory_.end() && !info->second.team_name.empty()) {
+                constructor_points_[info->second.team_name] += points;
+            }
+        }
+    } catch (...) {
+        // A session with no result (or a transient error) just contributes
+        // nothing; keep going rather than blocking the whole aggregation.
+    }
+
+    if (standings_queue_.empty()) {
+        compute_standings();
+        standings_ready_ = true;
+    }
+    return publish_snapshot(current_session_key());
+}
+
+void App::compute_standings() {
+    driver_standings_.clear();
+    for (const auto& [drv, points] : driver_points_) {
+        models::DriverStanding standing;
+        standing.points = points;
+        standing.driver_name = std::to_string(drv);
+        const auto info = driver_directory_.find(drv);
+        if (info != driver_directory_.end()) {
+            standing.driver_name = info->second.full_name;
+            standing.team_name = info->second.team_name;
+            standing.team_colour = info->second.team_colour;
+        }
+        driver_standings_.push_back(standing);
+    }
+    std::sort(driver_standings_.begin(), driver_standings_.end(),
+              [](const auto& a, const auto& b) { return a.points > b.points; });
+    for (std::size_t i = 0; i < driver_standings_.size(); ++i) {
+        driver_standings_[i].position = static_cast<int>(i) + 1;
+    }
+
+    constructor_standings_.clear();
+    for (const auto& [team, points] : constructor_points_) {
+        models::ConstructorStanding standing;
+        standing.team_name = team;
+        standing.points = points;
+        for (const auto& [_, d] : driver_directory_) {
+            if (d.team_name == team) {
+                standing.team_colour = d.team_colour;
+                break;
+            }
+        }
+        constructor_standings_.push_back(standing);
+    }
+    std::sort(constructor_standings_.begin(), constructor_standings_.end(),
+              [](const auto& a, const auto& b) { return a.points > b.points; });
+    for (std::size_t i = 0; i < constructor_standings_.size(); ++i) {
+        constructor_standings_[i].position = static_cast<int>(i) + 1;
+    }
 }
 
 void App::handle_session_change(const std::string& session_key) {

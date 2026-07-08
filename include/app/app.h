@@ -40,7 +40,6 @@ private:
         Position,
         Intervals,      // hottest data: the GAP column
         Location,       // track outline, static per session
-        SessionResult,  // historical sessions only
     };
 
     struct Job {
@@ -55,6 +54,9 @@ private:
     bool publish_snapshot(const std::string& session_key);
     [[nodiscard]] std::optional<std::string> first_driver_number() const;
     [[nodiscard]] std::optional<std::string> session_start_iso() const;
+    void maybe_queue_standings();
+    bool fetch_next_standings();
+    void compute_standings();
     void handle_session_change(const std::string& session_key);
     void detect_session_rollover(const std::string& sessions_body);
     void mark_due(std::initializer_list<Endpoint> endpoints);
@@ -88,6 +90,16 @@ private:
     std::vector<std::pair<float, float>> track_coordinates_;
     std::vector<models::PitStop> pit_stops_;
     std::string request_log_path_;  // from F1DASH_REQUEST_LOG, empty = off
+
+    // Season standings aggregation (background, budget-paced, once per run).
+    std::deque<std::string> standings_queue_;  // session keys still to fetch
+    bool standings_queued_{false};
+    bool standings_ready_{false};
+    std::map<int, int> driver_points_;             // driver_number -> season points
+    std::map<std::string, int> constructor_points_;  // team_name -> season points
+    std::map<int, models::Driver> driver_directory_;  // driver_number -> identity/colour
+    std::vector<models::DriverStanding> driver_standings_;
+    std::vector<models::ConstructorStanding> constructor_standings_;
 };
 
 }  // namespace f1dash::app

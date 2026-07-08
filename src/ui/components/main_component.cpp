@@ -67,6 +67,9 @@ MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
         },
         [this] { selector_open_ = false; });
 
+    standings_ = std::make_shared<StandingsComponent>(
+        [this]() -> const core::AppSnapshot& { return snapshot_; });
+
     footer_ = std::make_shared<FooterComponent>(
         [this]() -> const core::AppSnapshot& { return snapshot_; },
         FooterComponent::Callbacks{
@@ -114,7 +117,7 @@ ftxui::Element MainComponent::Render() {
     } else if (current_tab_ == 1) {
         content = analytics_->Render();
     } else if (current_tab_ == 2) {
-        content = standings_.render(snapshot_);
+        content = standings_->Render();
     }
 
     Elements stack;
@@ -209,6 +212,9 @@ bool MainComponent::OnEvent(ftxui::Event event) {
         if (current_tab_ == 1 && analytics_->OnEvent(event)) {
             return true;
         }
+        if (current_tab_ == 2 && standings_->OnEvent(event)) {
+            return true;
+        }
         return false;
     }
 
@@ -218,6 +224,9 @@ bool MainComponent::OnEvent(ftxui::Event event) {
     }
     if (current_tab_ == 1) {
         return analytics_->OnEvent(event);
+    }
+    if (current_tab_ == 2) {
+        return standings_->OnEvent(event);
     }
     return false;
 }
