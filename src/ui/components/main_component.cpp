@@ -1,6 +1,7 @@
 #include "ui/components/main_component.h"
 
 #include "core/derived.h"
+#include "ui/help_overlay.h"
 
 #include <fmt/chrono.h>
 #include <fmt/format.h>
@@ -65,6 +66,15 @@ MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
             callbacks_.select_session(std::to_string(session.session_key));
         },
         [this] { selector_open_ = false; });
+
+    footer_ = std::make_shared<FooterComponent>(
+        [this]() -> const core::AppSnapshot& { return snapshot_; },
+        FooterComponent::Callbacks{
+            .quit = [this] { callbacks_.quit(); },
+            .refresh = [this] { callbacks_.refresh_now(); },
+            .sessions = [this] { if (!snapshot_.historical_sessions.empty()) selector_open_ = true; },
+            .help = [this] { help_open_ = true; },
+        });
 }
 
 ftxui::Element MainComponent::Render() {
@@ -116,9 +126,12 @@ ftxui::Element MainComponent::Render() {
         stack.push_back(connection_banner(snapshot_));
     }
     stack.push_back(content);
-    stack.push_back(footer_.render(snapshot_, focused_panel_) | size(HEIGHT, EQUAL, 3));
+    stack.push_back(footer_->Render() | size(HEIGHT, EQUAL, 3));
     auto main_layout = vbox(std::move(stack)) | bgcolor(Color::RGB(12, 15, 21));
 
+    if (help_open_) {
+        return dbox({main_layout, help_overlay()});
+    }
     if (selector_open_ && !snapshot_.historical_sessions.empty()) {
         return dbox({
             main_layout,
@@ -137,12 +150,24 @@ bool MainComponent::OnEvent(ftxui::Event event) {
         return true;
     }
 
+    // Help modal: swallows everything; Esc / h / ? close it.
+    if (help_open_) {
+        if (event == Event::Escape || event == Event::Character('h') || event == Event::Character('?')) {
+            help_open_ = false;
+        }
+        return true;
+    }
+
     // Modal: while the selector is open it owns all input except quit, so it
     // can handle Esc itself (step back a level, then close).
     if (selector_open_) {
         return selector_->OnEvent(event);
     }
 
+    if (event == Event::Character('h') || event == Event::Character('?')) {
+        help_open_ = true;
+        return true;
+    }
     if (event == Event::Character('r') || event == Event::Character('R')) {
         callbacks_.refresh_now();
         return true;
@@ -172,6 +197,9 @@ bool MainComponent::OnEvent(ftxui::Event event) {
     }
 
     if (event.is_mouse()) {
+        if (footer_->OnEvent(event)) {
+            return true;
+        }
         if (tab_bar_->OnEvent(event)) {
             return true;
         }

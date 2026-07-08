@@ -2,11 +2,11 @@
 
 #include "core/app_state.h"
 #include "ui/components/analytics_component.h"
+#include "ui/components/footer_component.h"
 #include "ui/components/leaderboard_component.h"
 #include "ui/components/session_selector_component.h"
 #include "ui/components/tab_bar_component.h"
 #include "ui/widgets/comparison/comparison_widget.h"
-#include "ui/widgets/footer/footer_widget.h"
 #include "ui/widgets/header/header_widget.h"
 #include "ui/widgets/standings/standings_widget.h"
 #include "ui/widgets/weather/weather_widget.h"
@@ -47,16 +47,17 @@ private:
     int focused_panel_{0};
     int selected_driver_{0};
     bool selector_open_{false};
+    bool help_open_{false};
 
     std::shared_ptr<TabBarComponent> tab_bar_;
     std::shared_ptr<LeaderboardComponent> leaderboard_;
     std::shared_ptr<SessionSelectorComponent> selector_;
     std::shared_ptr<AnalyticsComponent> analytics_;
+    std::shared_ptr<FooterComponent> footer_;
 
     widgets::HeaderWidget header_;
     widgets::ComparisonWidget comparison_;
     widgets::WeatherWidget weather_;
-    widgets::FooterWidget footer_;
     widgets::StandingsWidget standings_;
 };
 
