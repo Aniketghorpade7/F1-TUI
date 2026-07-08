@@ -31,12 +31,12 @@ add_executable(f1dash
     src/core/derived.cpp
     src/models/time_utils.cpp
     src/parser/openf1_parser.cpp
+    src/ui/components/analytics_component.cpp
     src/ui/components/leaderboard_component.cpp
     src/ui/components/main_component.cpp
     src/ui/components/session_selector_component.cpp
     src/ui/components/tab_bar_component.cpp
     src/ui/theme.cpp
-    src/ui/widgets/analytics/analytics_widget.cpp
     src/ui/widgets/comparison/comparison_widget.cpp
     src/ui/widgets/footer/footer_widget.cpp
     src/ui/widgets/header/header_widget.cpp

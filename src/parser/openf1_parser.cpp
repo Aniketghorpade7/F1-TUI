@@ -120,7 +120,11 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         }
     }
 
-    std::map<int, models::Lap> latest_laps;
+    // Keep every lap (chronological) so the Analytics lap history has real data
+    // to scroll; track each driver's latest and best lap separately for the
+    // leaderboard and comparison panel.
+    std::vector<models::Lap> all_laps;
+    std::map<int, std::optional<double>> latest_lap_time;
     std::map<int, double> best_laps;
     for (const auto& item : parse_array(laps_json, "laps")) {
         const auto driver_number = optional_number<int>(item, "driver_number");
@@ -136,7 +140,8 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         lap.sector_3_seconds = optional_number<double>(item, "duration_sector_3");
         lap.lap_number = optional_number<int>(item, "lap_number");
         lap.recorded_at = optional_string(item, "date_start");
-        latest_laps[*driver_number] = lap;
+        all_laps.push_back(lap);
+        latest_lap_time[*driver_number] = lap.lap_duration_seconds;  // last in order wins
 
         if (lap.lap_duration_seconds.has_value() && *lap.lap_duration_seconds > 0.0) {
             auto best = best_laps.find(*driver_number);
@@ -146,9 +151,9 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         }
     }
 
-    for (const auto& [driver_number, lap] : latest_laps) {
+    for (const auto& [driver_number, last_time] : latest_lap_time) {
         drivers[driver_number].driver_number = driver_number;
-        drivers[driver_number].last_lap_seconds = lap.lap_duration_seconds;
+        drivers[driver_number].last_lap_seconds = last_time;
     }
 
     for (const auto& [driver_number, best_lap] : best_laps) {
@@ -222,12 +227,6 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         return left.position.value_or(999) < right.position.value_or(999);
     });
 
-    std::vector<models::Lap> laps;
-    laps.reserve(latest_laps.size());
-    for (const auto& [_, lap] : latest_laps) {
-        laps.push_back(lap);
-    }
-
     std::optional<double> session_best_lap;
     for (const auto& [_, best] : best_laps) {
         if (!session_best_lap.has_value() || best < *session_best_lap) {
@@ -237,7 +236,7 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
 
     return core::AppSnapshot{
         .leaderboard = std::move(leaderboard),
-        .laps = std::move(laps),
+        .laps = std::move(all_laps),
         .session_best_lap_seconds = session_best_lap,
         .weather = weather,
         .session = session,

@@ -47,6 +47,17 @@ MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
         },
         [this] { return focused_panel_ == 0; });
 
+    analytics_ = std::make_shared<AnalyticsComponent>(
+        [this]() -> const core::AppSnapshot& { return snapshot_; },
+        [this] { return core::derive_driver_laps(snapshot_, selected_driver_); },
+        [this] {
+            if (snapshot_.leaderboard.empty()) {
+                return -1;
+            }
+            const auto idx = core::clamp_driver_index(snapshot_, selected_driver_);
+            return snapshot_.leaderboard[static_cast<std::size_t>(idx)].driver_number;
+        });
+
     selector_ = std::make_shared<SessionSelectorComponent>(
         [this]() -> const core::AppSnapshot& { return snapshot_; },
         [this](const models::Session& session) {
@@ -91,7 +102,7 @@ ftxui::Element MainComponent::Render() {
             right_column | flex_grow,
         }) | flex;
     } else if (current_tab_ == 1) {
-        content = analytics_.render(snapshot_, core::derive_driver_laps(snapshot_, selected_driver_));
+        content = analytics_->Render();
     } else if (current_tab_ == 2) {
         content = standings_.render(snapshot_);
     }
@@ -167,12 +178,18 @@ bool MainComponent::OnEvent(ftxui::Event event) {
         if (current_tab_ == 0 && leaderboard_->OnEvent(event)) {
             return true;
         }
+        if (current_tab_ == 1 && analytics_->OnEvent(event)) {
+            return true;
+        }
         return false;
     }
 
-    // Remaining keyboard input goes to the focused panel.
+    // Remaining keyboard input goes to the active tab's panel.
     if (current_tab_ == 0 && focused_panel_ == 0) {
         return leaderboard_->OnEvent(event);
+    }
+    if (current_tab_ == 1) {
+        return analytics_->OnEvent(event);
     }
     return false;
 }

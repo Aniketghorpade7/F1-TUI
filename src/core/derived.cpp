@@ -8,14 +8,19 @@
 namespace f1dash::core {
 namespace {
 
+// snapshot.laps holds every lap; return the driver's latest (highest lap
+// number, falling back to last in order) for the comparison panel.
 std::optional<models::Lap> find_lap(const std::vector<models::Lap>& laps, int driver_number) {
-    const auto found = std::find_if(laps.begin(), laps.end(), [driver_number](const auto& lap) {
-        return lap.driver_number == driver_number;
-    });
-    if (found == laps.end()) {
-        return std::nullopt;
+    std::optional<models::Lap> latest;
+    for (const auto& lap : laps) {
+        if (lap.driver_number != driver_number) {
+            continue;
+        }
+        if (!latest.has_value() || lap.lap_number.value_or(0) >= latest->lap_number.value_or(0)) {
+            latest = lap;
+        }
     }
-    return *found;
+    return latest;
 }
 
 }  // namespace
