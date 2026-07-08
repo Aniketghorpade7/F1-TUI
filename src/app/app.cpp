@@ -93,6 +93,12 @@ App::App() {
     if (const char* log_path = std::getenv("F1DASH_REQUEST_LOG")) {
         request_log_path_ = log_path;
     }
+    if (const char* base = std::getenv("F1DASH_API_BASE")) {
+        api_client_ = api::ApiClient{base};
+    }
+    if (const char* session = std::getenv("F1DASH_SESSION")) {
+        selected_session_key_ = session;
+    }
 }
 
 int App::run() {
@@ -272,12 +278,13 @@ bool App::execute_job(Job& job, const std::string& session_key) {
             state_.set_loading(false);
             return false;
         }
+        ++consecutive_failures_;
         if (is_rate_limit(message)) {
             cooldown_until_ = now + k_rate_limit_cooldown;
             throttle_until_ = now + k_throttle_window;
-            state_.set_error(message + " - cooling down for 60s");
+            state_.set_error(message + " - cooling down for 60s", consecutive_failures_);
         } else {
-            state_.set_error(message);
+            state_.set_error(message, consecutive_failures_);
         }
         ++job.failures;
         job.next_due = now + (job.failures >= 3 ? std::chrono::steady_clock::duration{k_park_delay}
@@ -285,6 +292,7 @@ bool App::execute_job(Job& job, const std::string& session_key) {
         return true;  // error state changed; wake the UI
     }
     job.failures = 0;
+    consecutive_failures_ = 0;
 
     // Fresh interval records prove the session is active again: restore the
     // fast cadences and pull position/laps forward immediately.
@@ -334,7 +342,9 @@ bool App::execute_job(Job& job, const std::string& session_key) {
         }
         publish_snapshot(session_key);
     } catch (const std::exception& error) {
-        state_.set_error(error.what());
+        // A parse failure means data arrived but was malformed — surface it,
+        // but it is not a connection loss, so don't arm the banner.
+        state_.set_error(error.what(), consecutive_failures_);
         job.next_due = std::chrono::steady_clock::now() + k_retry_delay;
     }
     return true;
@@ -363,6 +373,7 @@ bool App::publish_snapshot(const std::string& session_key) {
     snapshot.pit_stops = pit_stops_;
     snapshot.track_coordinates = track_coordinates_;
     snapshot.historical_sessions = historical_sessions_;
+    snapshot.is_historical = session_key != "latest";
 
     if (session_key != "latest") {
         if (const auto results = bodies_.find(Endpoint::SessionResult); results != bodies_.end()) {

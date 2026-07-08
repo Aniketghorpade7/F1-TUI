@@ -2,13 +2,35 @@
 
 #include "core/derived.h"
 
+#include <fmt/chrono.h>
+#include <fmt/format.h>
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 
+#include <chrono>
+#include <ctime>
 #include <string>
 #include <utility>
 
 namespace f1dash::ui {
+namespace {
+
+// Connection-loss banner: shown once two-plus consecutive fetches have failed,
+// stating when the on-screen data was last good. Dismisses itself when a
+// successful fetch resets the failure count.
+ftxui::Element connection_banner(const core::AppSnapshot& snapshot) {
+    using namespace ftxui;
+    std::string detail = "no data received yet";
+    if (snapshot.last_updated.time_since_epoch().count() != 0) {
+        const std::time_t t = std::chrono::system_clock::to_time_t(snapshot.last_updated);
+        std::tm tm = *std::localtime(&t);
+        detail = fmt::format("showing data from {:%H:%M:%S}", tm);
+    }
+    return text(fmt::format(" ⚠  Connection lost — {}, retrying… ", detail)) |
+           bold | color(Color::Black) | bgcolor(Color::Yellow) | size(HEIGHT, EQUAL, 1);
+}
+
+}  // namespace
 
 MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
     : state_{state}, callbacks_{std::move(callbacks)} {
@@ -74,14 +96,17 @@ ftxui::Element MainComponent::Render() {
         content = standings_.render(snapshot_);
     }
 
-    auto main_layout = vbox({
-        hbox({
-            header_.render(snapshot_) | flex_grow,
-            window(text(" TABS "), tab_bar_->Render()) | size(HEIGHT, EQUAL, 3),
-        }) | size(HEIGHT, EQUAL, 3),
-        content,
-        footer_.render(snapshot_, focused_panel_) | size(HEIGHT, EQUAL, 3),
-    }) | bgcolor(Color::RGB(12, 15, 21));
+    Elements stack;
+    stack.push_back(hbox({
+                        header_.render(snapshot_) | flex_grow,
+                        window(text(" TABS "), tab_bar_->Render()) | size(HEIGHT, EQUAL, 3),
+                    }) | size(HEIGHT, EQUAL, 3));
+    if (snapshot_.consecutive_failures >= 2) {
+        stack.push_back(connection_banner(snapshot_));
+    }
+    stack.push_back(content);
+    stack.push_back(footer_.render(snapshot_, focused_panel_) | size(HEIGHT, EQUAL, 3));
+    auto main_layout = vbox(std::move(stack)) | bgcolor(Color::RGB(12, 15, 21));
 
     if (selector_open_ && !snapshot_.historical_sessions.empty()) {
         return dbox({

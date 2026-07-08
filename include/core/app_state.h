@@ -27,6 +27,8 @@ struct AppSnapshot {
     std::optional<std::string> error_message;
     std::chrono::system_clock::time_point last_updated{};
     bool loading{true};
+    bool is_historical{false};      // a past session is selected (not "latest")
+    int consecutive_failures{0};    // failed fetches in a row; >=2 shows the banner
 
     std::vector<models::PitStop> pit_stops;
     std::vector<models::DriverStanding> driver_standings;
@@ -41,7 +43,7 @@ public:
 
     AppSnapshot snapshot() const;
     void replace(AppSnapshot snapshot);
-    void set_error(std::string message);
+    void set_error(std::string message, int consecutive_failures);
     void set_loading(bool loading);
 
 private:

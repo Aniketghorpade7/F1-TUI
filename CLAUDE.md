@@ -37,7 +37,7 @@ Everything lives under namespace `f1dash::` with sub-namespaces `app`, `api`, `c
 - `core::AppState` is the **single source of shared truth**: one mutex-protected `AppSnapshot` of pure data. The network thread publishes via `replace()`; the UI thread reads a copy via `snapshot()` once per frame (in `MainComponent::Render()`).
 - The only other cross-thread state is `refresh_requested_` (atomic) and `selected_session_key_` (mutex-guarded string, written by the UI via the `select_session` callback, read by `network_pass()`).
 - **Transient UI state never crosses threads and never enters the snapshot**: current tab, panel focus, driver selection, scroll offsets, and open dialogs live inside the `ui` components. Derived views (comparison panel, selected driver's laps) are computed on the UI thread per frame via the pure functions in `core/derived.h` — do not reintroduce UI fields into `AppSnapshot` or mutate the snapshot from the UI thread.
-- Set `F1DASH_REQUEST_LOG=/path/to/file` to log every outgoing request (`epoch_ms endpoint` per line) for budget verification.
+- Test/debug env vars: `F1DASH_REQUEST_LOG=/path` logs every request (`epoch_ms endpoint`) for budget verification; `F1DASH_API_BASE=http://host:port` overrides the OpenF1 base URL (point at an unreachable host to exercise the connection-loss banner); `F1DASH_SESSION=<key>` starts on a specific session (e.g. a past race to see the HISTORICAL badge without navigating the selector).
 
 **Layer responsibilities:**
 - `api::ApiClient` — libcurl wrapper. One easy handle per `get()` call; RAII `CurlRuntime` owns global init/cleanup. Throws `std::runtime_error` on network failure, non-2xx status, or empty body. Query values are URL-encoded via `curl_easy_escape`.

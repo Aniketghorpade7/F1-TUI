@@ -81,6 +81,7 @@ private:
     std::chrono::steady_clock::time_point cooldown_until_{};  // hard pause after a 429
     std::chrono::steady_clock::time_point throttle_until_{};  // doubled cadences after a 429
     bool session_idle_{false};  // recent-window intervals probe found no fresh data
+    int consecutive_failures_{0};  // real fetch failures in a row; drives the banner
     std::string active_session_key_{};
     int live_session_key_seen_{0};
     std::vector<models::Session> historical_sessions_;
