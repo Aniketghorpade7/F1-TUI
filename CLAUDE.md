@@ -45,6 +45,7 @@ Everything lives under namespace `f1dash::` with sub-namespaces `app`, `api`, `c
 - `ui::MainComponent` (`src/ui/components/main_component.cpp`) — the composition root: an `ftxui::ComponentBase` that owns all transient UI state, refreshes its snapshot copy at the start of every `Render()`, owns the three-tab switch (0 Live Timing, 1 Analytics, 2 Standings), handles global keys in `OnEvent()`, and routes remaining events to the interactive children. It talks back to `App` only through the `Callbacks` struct (quit / refresh_now / select_session).
 - Interactive panels are `ftxui::ComponentBase` subclasses in `ui/components/` (`TabBarComponent`, `LeaderboardComponent`, `SessionSelectorComponent`). They own their scroll/hover state and implement mouse support via `reflect(box)` hit-testing in `Render()` + `Box::Contain` checks in `OnEvent()`.
 - Render-only panels stay as **pure widgets** (`ui::widgets::*`) — they take model structs and return `ftxui::Element`, never doing IO or holding state.
+- Shared color scheme lives in `ui::theme` (`include/ui/theme.h`): `team_color(hex)`, `tyre_color`/`tyre_label(compound)`. Use it instead of re-deriving colors in a component — the standings tables and circuit-map dots are meant to reuse it.
 
 **`AppSnapshot`** (`include/core/app_state.h`) is the pure-data DTO published by the network thread: leaderboard, laps, weather, session, standings, pit stops, track coordinates, historical sessions, error/loading flags. No UI state.
 

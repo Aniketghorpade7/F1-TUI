@@ -35,6 +35,7 @@ add_executable(f1dash
     src/ui/components/main_component.cpp
     src/ui/components/session_selector_component.cpp
     src/ui/components/tab_bar_component.cpp
+    src/ui/theme.cpp
     src/ui/widgets/analytics/analytics_widget.cpp
     src/ui/widgets/comparison/comparison_widget.cpp
     src/ui/widgets/footer/footer_widget.cpp

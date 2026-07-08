@@ -101,12 +101,22 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         driver.country_code = optional_string(item, "country_code");
     }
 
+    // Position records are chronological; the first per driver is their start
+    // position and the last is their current position. The delta drives the
+    // race-start-relative movement arrows.
+    std::map<int, int> start_positions;
     for (const auto& item : parse_array(positions_json, "position")) {
         const auto driver_number = optional_number<int>(item, "driver_number");
         const auto position = optional_number<int>(item, "position");
         if (driver_number.has_value() && position.has_value()) {
             drivers[*driver_number].driver_number = *driver_number;
             drivers[*driver_number].position = *position;
+            start_positions.try_emplace(*driver_number, *position);
+        }
+    }
+    for (const auto& [driver_number, start] : start_positions) {
+        if (const auto current = drivers[driver_number].position) {
+            drivers[driver_number].positions_gained = start - *current;
         }
     }
 
@@ -218,9 +228,17 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         laps.push_back(lap);
     }
 
+    std::optional<double> session_best_lap;
+    for (const auto& [_, best] : best_laps) {
+        if (!session_best_lap.has_value() || best < *session_best_lap) {
+            session_best_lap = best;
+        }
+    }
+
     return core::AppSnapshot{
         .leaderboard = std::move(leaderboard),
         .laps = std::move(laps),
+        .session_best_lap_seconds = session_best_lap,
         .weather = weather,
         .session = session,
         .error_message = std::nullopt,

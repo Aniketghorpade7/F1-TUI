@@ -1,30 +1,52 @@
 #include "ui/components/leaderboard_component.h"
 
 #include "models/time_utils.h"
+#include "ui/theme.h"
 
+#include <cmath>
 #include <fmt/format.h>
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/mouse.hpp>
 #include <ftxui/dom/elements.hpp>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 namespace f1dash::ui {
 namespace {
 
-ftxui::Color team_color(const models::Driver& driver) {
-    if (driver.team_colour.size() != 6U) {
-        return ftxui::Color::RGB(90, 115, 140);
+// Movement-since-start indicator: green ▲n gained, red ▼n lost, dim dot level.
+ftxui::Element movement_cell(const std::optional<int>& gained) {
+    using namespace ftxui;
+    if (!gained.has_value() || *gained == 0) {
+        return text("  -") | color(Color::GrayDark);
     }
-    try {
-        const auto red = std::stoi(driver.team_colour.substr(0, 2), nullptr, 16);
-        const auto green = std::stoi(driver.team_colour.substr(2, 2), nullptr, 16);
-        const auto blue = std::stoi(driver.team_colour.substr(4, 2), nullptr, 16);
-        return ftxui::Color::RGB(red, green, blue);
-    } catch (...) {
-        return ftxui::Color::RGB(90, 115, 140);
+    if (*gained > 0) {
+        return text(fmt::format("▲{}", *gained)) | color(Color::Green);
     }
+    return text(fmt::format("▼{}", -*gained)) | color(Color::Red);
+}
+
+bool nearly_equal(double a, double b) {
+    return std::fabs(a - b) < 0.001;
+}
+
+// Purple for the overall session-best lap, green for a personal best, else default.
+ftxui::Element last_lap_cell(const models::Driver& driver, const std::optional<double>& session_best) {
+    using namespace ftxui;
+    auto element = text(models::format_seconds(driver.last_lap_seconds));
+    if (!driver.last_lap_seconds.has_value()) {
+        return element;
+    }
+    const double last = *driver.last_lap_seconds;
+    if (session_best.has_value() && nearly_equal(last, *session_best)) {
+        return element | color(Color::Magenta) | bold;
+    }
+    if (driver.best_lap_seconds.has_value() && nearly_equal(last, *driver.best_lap_seconds)) {
+        return element | color(Color::Green);
+    }
+    return element;
 }
 
 }  // namespace
@@ -53,14 +75,17 @@ ftxui::Element LeaderboardComponent::Render() {
     scroll_offset_ = std::clamp(scroll_offset_, 0, std::max(0, driver_count - visible_rows_));
     first_visible_ = scroll_offset_;
 
+    const auto& session_best = snapshot_().session_best_lap_seconds;
+
     Elements rows;
     rows.push_back(hbox({
         text("POS") | size(WIDTH, EQUAL, 5) | bold,
-        text("DRIVER") | size(WIDTH, EQUAL, 16) | bold,
-        text("TEAM") | size(WIDTH, EQUAL, 18) | bold,
-        text("GAP") | size(WIDTH, EQUAL, 12) | bold,
-        text("LAST") | size(WIDTH, EQUAL, 12) | bold,
-        text("TYRE") | size(WIDTH, EQUAL, 8) | bold,
+        text("+/-") | size(WIDTH, EQUAL, 4) | bold,
+        text("DRIVER") | size(WIDTH, EQUAL, 15) | bold,
+        text("TEAM") | size(WIDTH, EQUAL, 17) | bold,
+        text("GAP") | size(WIDTH, EQUAL, 11) | bold,
+        text("LAST") | size(WIDTH, EQUAL, 11) | bold,
+        text("TYRE") | size(WIDTH, EQUAL, 6) | bold,
     }) | color(Color::Cyan));
 
     if (drivers.empty()) {
@@ -72,16 +97,20 @@ ftxui::Element LeaderboardComponent::Render() {
     for (int slot = 0; slot < shown; ++slot) {
         const auto index = scroll_offset_ + slot;
         const auto& driver = drivers[static_cast<std::size_t>(index)];
+        // Team color applies to the identity columns; tyre and lap colors are
+        // applied per-cell so they aren't overridden by a whole-row color.
         auto row = hbox({
-            text(driver.position.has_value() ? fmt::format("P{}", *driver.position) : "--") | size(WIDTH, EQUAL, 5),
-            text(driver.broadcast_name) | size(WIDTH, EQUAL, 16),
-            text(driver.team_name) | size(WIDTH, EQUAL, 18),
-            text(models::format_gap(driver.gap_to_leader)) | size(WIDTH, EQUAL, 12),
-            text(models::format_seconds(driver.last_lap_seconds)) | size(WIDTH, EQUAL, 12),
-            text(driver.tyre_compound.value_or("--")) | size(WIDTH, EQUAL, 8),
+            text(driver.position.has_value() ? fmt::format("P{}", *driver.position) : "--") |
+                size(WIDTH, EQUAL, 5) | color(theme::team_color(driver.team_colour)),
+            movement_cell(driver.positions_gained) | size(WIDTH, EQUAL, 4),
+            text(driver.broadcast_name) | size(WIDTH, EQUAL, 15) | color(theme::team_color(driver.team_colour)),
+            text(driver.team_name) | size(WIDTH, EQUAL, 17) | color(theme::team_color(driver.team_colour)),
+            text(models::format_gap(driver.gap_to_leader)) | size(WIDTH, EQUAL, 11),
+            last_lap_cell(driver, session_best) | size(WIDTH, EQUAL, 11),
+            text(theme::tyre_label(driver.tyre_compound)) | size(WIDTH, EQUAL, 6) |
+                color(theme::tyre_color(driver.tyre_compound)),
         });
 
-        row = row | color(team_color(driver));
         if (index == selected) {
             row = row | inverted;
         } else if (index == hovered_row_) {

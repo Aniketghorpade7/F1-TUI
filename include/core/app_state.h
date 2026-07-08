@@ -21,6 +21,7 @@ namespace f1dash::core {
 struct AppSnapshot {
     std::vector<models::Driver> leaderboard;
     std::vector<models::Lap> laps;
+    std::optional<double> session_best_lap_seconds;  // fastest lap across the field
     models::Weather weather;
     models::Session session;
     std::optional<std::string> error_message;
