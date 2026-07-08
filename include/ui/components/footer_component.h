@@ -20,6 +20,7 @@ public:
         std::function<void()> quit;
         std::function<void()> refresh;
         std::function<void()> sessions;
+        std::function<void()> options;
         std::function<void()> help;
     };
 

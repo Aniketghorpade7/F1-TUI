@@ -22,7 +22,7 @@ struct Group {
 
 // A footer button: a visible label, the character that triggers the same action
 // from the keyboard, and an action id the footer maps to a callback.
-enum class Action { Quit, Refresh, Sessions, Help };
+enum class Action { Quit, Refresh, Sessions, Options, Help };
 
 struct FooterButton {
     std::string label;

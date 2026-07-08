@@ -8,6 +8,7 @@ std::vector<Group> help_groups() {
             {"q", "Quit"},
             {"r", "Refresh now"},
             {"s", "Session selector"},
+            {"o", "Options"},
             {"h  ?", "Toggle this help"},
             {"1  2  3", "Switch tab (Live / Analytics / Standings)"},
             {"Tab", "Cycle panel focus"},
@@ -31,6 +32,7 @@ std::vector<FooterButton> footer_buttons() {
         {"Quit", Action::Quit},
         {"Refresh", Action::Refresh},
         {"Sessions", Action::Sessions},
+        {"Options", Action::Options},
         {"Help", Action::Help},
     };
 }

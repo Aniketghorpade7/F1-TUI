@@ -70,12 +70,18 @@ MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
     standings_ = std::make_shared<StandingsComponent>(
         [this]() -> const core::AppSnapshot& { return snapshot_; });
 
+    options_ = std::make_shared<OptionsComponent>(
+        [this] { return callbacks_.get_refresh_interval ? callbacks_.get_refresh_interval() : 2; },
+        [this](int seconds) { if (callbacks_.set_refresh_interval) callbacks_.set_refresh_interval(seconds); },
+        [this] { options_open_ = false; });
+
     footer_ = std::make_shared<FooterComponent>(
         [this]() -> const core::AppSnapshot& { return snapshot_; },
         FooterComponent::Callbacks{
             .quit = [this] { callbacks_.quit(); },
             .refresh = [this] { callbacks_.refresh_now(); },
             .sessions = [this] { if (!snapshot_.historical_sessions.empty()) selector_open_ = true; },
+            .options = [this] { options_open_ = true; },
             .help = [this] { help_open_ = true; },
         });
 }
@@ -135,6 +141,9 @@ ftxui::Element MainComponent::Render() {
     if (help_open_) {
         return dbox({main_layout, help_overlay()});
     }
+    if (options_open_) {
+        return dbox({main_layout, options_->Render()});
+    }
     if (selector_open_ && !snapshot_.historical_sessions.empty()) {
         return dbox({
             main_layout,
@@ -161,6 +170,11 @@ bool MainComponent::OnEvent(ftxui::Event event) {
         return true;
     }
 
+    // Options modal owns its input (Esc closes).
+    if (options_open_) {
+        return options_->OnEvent(event);
+    }
+
     // Modal: while the selector is open it owns all input except quit, so it
     // can handle Esc itself (step back a level, then close).
     if (selector_open_) {
@@ -169,6 +183,10 @@ bool MainComponent::OnEvent(ftxui::Event event) {
 
     if (event == Event::Character('h') || event == Event::Character('?')) {
         help_open_ = true;
+        return true;
+    }
+    if (event == Event::Character('o') || event == Event::Character('O')) {
+        options_open_ = true;
         return true;
     }
     if (event == Event::Character('r') || event == Event::Character('R')) {

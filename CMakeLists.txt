@@ -28,6 +28,7 @@ add_executable(f1dash
     src/app/app.cpp
     src/api/api_client.cpp
     src/core/app_state.cpp
+    src/core/config.cpp
     src/core/derived.cpp
     src/models/time_utils.cpp
     src/parser/openf1_parser.cpp
@@ -35,6 +36,7 @@ add_executable(f1dash
     src/ui/components/footer_component.cpp
     src/ui/components/leaderboard_component.cpp
     src/ui/components/main_component.cpp
+    src/ui/components/options_component.cpp
     src/ui/components/session_selector_component.cpp
     src/ui/components/standings_component.cpp
     src/ui/components/tab_bar_component.cpp

@@ -45,6 +45,7 @@ void FooterComponent::invoke(keymap::Action action) {
         case keymap::Action::Quit: if (callbacks_.quit) callbacks_.quit(); break;
         case keymap::Action::Refresh: if (callbacks_.refresh) callbacks_.refresh(); break;
         case keymap::Action::Sessions: if (callbacks_.sessions) callbacks_.sessions(); break;
+        case keymap::Action::Options: if (callbacks_.options) callbacks_.options(); break;
         case keymap::Action::Help: if (callbacks_.help) callbacks_.help(); break;
     }
 }

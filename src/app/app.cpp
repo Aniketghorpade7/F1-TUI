@@ -93,6 +93,9 @@ App::App() {
         // SessionResult is not a per-session job: season standings are
         // aggregated separately (fetch_next_standings) from spare budget.
     };
+    config_ = core::load_config();
+    refresh_interval_s_.store(config_.refresh_interval_seconds);
+
     if (const char* log_path = std::getenv("F1DASH_REQUEST_LOG")) {
         request_log_path_ = log_path;
     }
@@ -120,6 +123,8 @@ int App::run() {
             .quit = [&screen] { screen.Exit(); },
             .refresh_now = [this] { refresh_requested_.store(true); },
             .select_session = [this](std::string session_key) { select_session(std::move(session_key)); },
+            .get_refresh_interval = [this] { return refresh_interval_s_.load(); },
+            .set_refresh_interval = [this](int seconds) { set_refresh_interval(seconds); },
         });
 
     screen.Loop(main_component);
@@ -138,6 +143,14 @@ void App::select_session(std::string session_key) {
         selected_session_key_ = std::move(session_key);
     }
     refresh_requested_.store(true);
+}
+
+void App::set_refresh_interval(int seconds) {
+    seconds = std::clamp(seconds, 1, 10);
+    refresh_interval_s_.store(seconds);
+    config_.refresh_interval_seconds = seconds;
+    core::save_config(config_);
+    refresh_requested_.store(true);  // apply the new cadence promptly
 }
 
 bool App::network_pass(std::stop_token stop_token) {
@@ -342,6 +355,16 @@ bool App::execute_job(Job& job, const std::string& session_key) {
         job.next_due = k_never;
     } else {
         auto period = job.live_period;
+        // Hot-path cadence follows the user's refresh interval (gaps fastest,
+        // position/laps derived); the budget gate caps the effective rate.
+        const int base = refresh_interval_s_.load();
+        if (job.endpoint == Endpoint::Intervals) {
+            period = std::chrono::seconds{base};
+        } else if (job.endpoint == Endpoint::Position) {
+            period = std::chrono::seconds{base * 2};
+        } else if (job.endpoint == Endpoint::Laps) {
+            period = std::chrono::seconds{(base * 5) / 2};
+        }
         if (session_idle_) {
             if (job.endpoint == Endpoint::Intervals) {
                 period = k_idle_probe;

@@ -4,6 +4,7 @@
 #include "ui/components/analytics_component.h"
 #include "ui/components/footer_component.h"
 #include "ui/components/leaderboard_component.h"
+#include "ui/components/options_component.h"
 #include "ui/components/session_selector_component.h"
 #include "ui/components/standings_component.h"
 #include "ui/components/tab_bar_component.h"
@@ -29,6 +30,8 @@ public:
         std::function<void()> quit;
         std::function<void()> refresh_now;
         std::function<void(std::string)> select_session;  // session key
+        std::function<int()> get_refresh_interval;
+        std::function<void(int)> set_refresh_interval;
     };
 
     MainComponent(core::AppState& state, Callbacks callbacks);
@@ -48,12 +51,14 @@ private:
     int selected_driver_{0};
     bool selector_open_{false};
     bool help_open_{false};
+    bool options_open_{false};
 
     std::shared_ptr<TabBarComponent> tab_bar_;
     std::shared_ptr<LeaderboardComponent> leaderboard_;
     std::shared_ptr<SessionSelectorComponent> selector_;
     std::shared_ptr<AnalyticsComponent> analytics_;
     std::shared_ptr<StandingsComponent> standings_;
+    std::shared_ptr<OptionsComponent> options_;
     std::shared_ptr<FooterComponent> footer_;
 
     widgets::HeaderWidget header_;
