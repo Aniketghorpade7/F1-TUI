@@ -76,6 +76,9 @@ ApiResponse ApiClient::get(const std::string& endpoint,
 
     long status_code = 0;
     curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status_code);
+    if (status_code == 429) {
+        throw std::runtime_error{"OpenF1 rate limit hit (HTTP 429)"};
+    }
     if (status_code < 200 || status_code >= 300) {
         throw std::runtime_error{fmt::format("OpenF1 returned HTTP {}", status_code)};
     }

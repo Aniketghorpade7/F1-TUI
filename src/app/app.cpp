@@ -1,33 +1,24 @@
 #include "app/app.h"
 
-#include <fmt/format.h>
+#include "ui/components/main_component.h"
+
 #include <ftxui/component/component.hpp>
-#include <ftxui/component/event.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <exception>
 #include <map>
-#include <optional>
-#include <utility>
 #include <nlohmann/json.hpp>
 
 namespace f1dash::app {
 namespace {
 
 constexpr auto k_refresh_interval = std::chrono::seconds{2};
-constexpr int k_focusable_widgets = 4;
-
-std::optional<models::Lap> find_lap(const std::vector<models::Lap>& laps, int driver_number) {
-    const auto found = std::find_if(laps.begin(), laps.end(), [driver_number](const auto& lap) {
-        return lap.driver_number == driver_number;
-    });
-    if (found == laps.end()) {
-        return std::nullopt;
-    }
-    return *found;
-}
+// OpenF1's free tier allows 3 req/s and 30 req/min; pace bursts and rest a
+// full minute-budget after a 429.
+constexpr auto k_request_spacing = std::chrono::milliseconds{350};
+constexpr auto k_rate_limit_backoff = std::chrono::seconds{30};
 
 }  // namespace
 
@@ -42,141 +33,79 @@ int App::run() {
         }
     }};
 
-    auto component = ftxui::Renderer([this] {
-        const auto snapshot = state_.snapshot();
-        return renderer_.render(snapshot, focused_widget_, selected_driver_index_.load());
-    });
+    auto main_component = ftxui::Make<ui::MainComponent>(
+        state_,
+        ui::MainComponent::Callbacks{
+            .quit = [&screen] { screen.Exit(); },
+            .refresh_now = [this] { refresh_requested_.store(true); },
+            .select_session = [this](std::string session_key) { select_session(std::move(session_key)); },
+        });
 
-    component = ftxui::CatchEvent(component, [this, &screen](const ftxui::Event& event) {
-        if (event == ftxui::Event::Character('q') || event == ftxui::Event::Character('Q')) {
-            screen.ExitLoopClosure()();
-            return true;
-        }
-        if (event == ftxui::Event::Character('r') || event == ftxui::Event::Character('R')) {
-            refresh_requested_.store(true);
-            return true;
-        }
-        if (event == ftxui::Event::Character('s') || event == ftxui::Event::Character('S')) {
-            if (!historical_sessions_.empty()) {
-                show_session_selector_.store(!show_session_selector_.load());
-            }
-            return true;
-        }
-        if (event == ftxui::Event::Escape) {
-            show_session_selector_.store(false);
-            return true;
-        }
-        if (event == ftxui::Event::Character('1')) {
-            current_tab_.store(0);
-            return true;
-        }
-        if (event == ftxui::Event::Character('2')) {
-            current_tab_.store(1);
-            return true;
-        }
-        if (event == ftxui::Event::Character('3')) {
-            current_tab_.store(2);
-            return true;
-        }
-
-        if (show_session_selector_.load()) {
-            if (event == ftxui::Event::ArrowDown) {
-                const auto max_idx = static_cast<int>(historical_sessions_.size()) - 1;
-                selected_session_idx_.store(std::min(max_idx, selected_session_idx_.load() + 1));
-                return true;
-            }
-            if (event == ftxui::Event::ArrowUp) {
-                selected_session_idx_.store(std::max(0, selected_session_idx_.load() - 1));
-                return true;
-            }
-            if (event == ftxui::Event::Return) {
-                const auto idx = selected_session_idx_.load();
-                if (idx >= 0 && idx < static_cast<int>(historical_sessions_.size())) {
-                    selected_session_key_ = std::to_string(historical_sessions_[idx].session_key);
-                    show_session_selector_.store(false);
-                    refresh_requested_.store(true);
-                }
-                return true;
-            }
-            return false;
-        }
-
-        if (event == ftxui::Event::Tab) {
-            focused_widget_ = (focused_widget_ + 1) % k_focusable_widgets;
-            return true;
-        }
-        if (event == ftxui::Event::ArrowDown) {
-            const auto snapshot = state_.snapshot();
-            if (!snapshot.leaderboard.empty()) {
-                const auto next_index = std::min<int>(selected_driver_index_.load() + 1, static_cast<int>(snapshot.leaderboard.size()) - 1);
-                selected_driver_index_.store(next_index);
-                auto mutable_snapshot = snapshot;
-                update_comparison(mutable_snapshot);
-                update_driver_laps(mutable_snapshot);
-                state_.replace(std::move(mutable_snapshot));
-            }
-            return true;
-        }
-        if (event == ftxui::Event::ArrowUp) {
-            const auto snapshot = state_.snapshot();
-            selected_driver_index_.store(std::max(0, selected_driver_index_.load() - 1));
-            auto mutable_snapshot = snapshot;
-            update_comparison(mutable_snapshot);
-            update_driver_laps(mutable_snapshot);
-            state_.replace(std::move(mutable_snapshot));
-            return true;
-        }
-        return false;
-    });
-
-    screen.Loop(component);
+    screen.Loop(main_component);
     network_thread.request_stop();
     return 0;
 }
 
+std::string App::current_session_key() {
+    const std::lock_guard lock{session_key_mutex_};
+    return selected_session_key_;
+}
+
+void App::select_session(std::string session_key) {
+    {
+        const std::lock_guard lock{session_key_mutex_};
+        selected_session_key_ = std::move(session_key);
+    }
+    refresh_requested_.store(true);
+}
+
 void App::refresh_once() {
     state_.set_loading(true);
-    
+
+    const auto session_key = current_session_key();
+
+    const auto fetch = [this](const std::string& endpoint, const std::map<std::string, std::string>& query) {
+        std::this_thread::sleep_for(k_request_spacing);
+        return api_client_.get(endpoint, query).body;
+    };
+
     if (historical_sessions_.empty()) {
         try {
-            const auto sessions_json = api_client_.get("/sessions", {{"session_type", "Race"}}).body;
+            const auto sessions_json = fetch("/sessions", {{"session_type", "Race"}});
             historical_sessions_ = parser_.parse_sessions(sessions_json);
         } catch (...) {}
     }
 
-    const std::map<std::string, std::string> session_query{{"session_key", selected_session_key_}};
+    const std::map<std::string, std::string> session_query{{"session_key", session_key}};
 
-    const auto drivers = api_client_.get("/drivers", session_query).body;
-    const auto positions = api_client_.get("/position", session_query).body;
-    const auto weather = api_client_.get("/weather", session_query).body;
-    const auto sessions = api_client_.get("/sessions", session_query).body;
-    const auto laps = api_client_.get("/laps", session_query).body;
-    const auto intervals = api_client_.get("/intervals", session_query).body;
-    const auto stints = api_client_.get("/stints", session_query).body;
+    const auto drivers = fetch("/drivers", session_query);
+    const auto positions = fetch("/position", session_query);
+    const auto weather = fetch("/weather", session_query);
+    const auto sessions = fetch("/sessions", session_query);
+    const auto laps = fetch("/laps", session_query);
+    const auto intervals = fetch("/intervals", session_query);
+    const auto stints = fetch("/stints", session_query);
 
     auto snapshot = parser_.parse_snapshot(drivers, positions, weather, sessions, laps, intervals, stints);
 
-    if (loaded_location_session_key_ != selected_session_key_) {
+    if (loaded_location_session_key_ != session_key) {
         try {
-            const auto pit_json = api_client_.get("/pit", session_query).body;
+            const auto pit_json = fetch("/pit", session_query);
             pit_stops_ = parser_.parse_pit_stops(pit_json, snapshot.leaderboard);
 
-            const auto loc_json = api_client_.get("/location", {{"session_key", selected_session_key_}, {"limit", "300"}}).body;
+            const auto loc_json = fetch("/location", {{"session_key", session_key}, {"limit", "300"}});
             track_coordinates_ = parser_.parse_location(loc_json);
-            loaded_location_session_key_ = selected_session_key_;
+            loaded_location_session_key_ = session_key;
         } catch (...) {}
     }
 
-    snapshot.current_tab = current_tab_.load();
     snapshot.pit_stops = pit_stops_;
     snapshot.track_coordinates = track_coordinates_;
     snapshot.historical_sessions = historical_sessions_;
-    snapshot.show_session_selector = show_session_selector_.load();
-    snapshot.selected_session_idx = selected_session_idx_.load();
 
-    if (selected_session_key_ != "latest") {
+    if (session_key != "latest") {
         try {
-            const auto results_json = api_client_.get("/session_result", session_query).body;
+            const auto results_json = fetch("/session_result", session_query);
             auto results = nlohmann::json::parse(results_json);
             std::vector<models::DriverStanding> ds;
             for (const auto& item : results) {
@@ -229,9 +158,6 @@ void App::refresh_once() {
         {10, "Aston Martin", 1}
     };
 
-    selected_driver_index_.store(std::clamp(selected_driver_index_.load(), 0, std::max(0, static_cast<int>(snapshot.leaderboard.size()) - 1)));
-    update_comparison(snapshot);
-    update_driver_laps(snapshot);
     state_.replace(std::move(snapshot));
 }
 
@@ -239,12 +165,17 @@ void App::network_loop(std::stop_token stop_token) {
     if (refresh_requested_.exchange(false)) {
         try {
             refresh_once();
+            rate_limit_backoff_ = false;
         } catch (const std::exception& error) {
-            state_.set_error(error.what());
+            const std::string message{error.what()};
+            rate_limit_backoff_ = message.find("429") != std::string::npos;
+            state_.set_error(rate_limit_backoff_ ? message + " - pausing 30s before retrying" : message);
         }
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + k_refresh_interval;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          (rate_limit_backoff_ ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(k_rate_limit_backoff)
+                                               : std::chrono::duration_cast<std::chrono::steady_clock::duration>(k_refresh_interval));
     while (!stop_token.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         if (refresh_requested_.load()) {
             return;
@@ -253,46 +184,6 @@ void App::network_loop(std::stop_token stop_token) {
     }
 
     refresh_requested_.store(true);
-}
-
-void App::update_comparison(core::AppSnapshot& snapshot) const {
-    snapshot.comparison = {};
-    if (snapshot.leaderboard.empty()) {
-        return;
-    }
-
-    const auto primary_index = std::clamp(selected_driver_index_.load(), 0, static_cast<int>(snapshot.leaderboard.size()) - 1);
-    const auto secondary_index = snapshot.leaderboard.size() > 1U
-                                     ? (primary_index == 0 ? 1 : primary_index - 1)
-                                     : primary_index;
-
-    snapshot.comparison.primary_driver = snapshot.leaderboard.at(static_cast<std::size_t>(primary_index));
-    snapshot.comparison.secondary_driver = snapshot.leaderboard.at(static_cast<std::size_t>(secondary_index));
-    snapshot.comparison.primary_lap = find_lap(snapshot.laps, snapshot.comparison.primary_driver->driver_number);
-    snapshot.comparison.secondary_lap = find_lap(snapshot.laps, snapshot.comparison.secondary_driver->driver_number);
-
-    if (snapshot.comparison.primary_driver->last_lap_seconds.has_value() &&
-        snapshot.comparison.secondary_driver->last_lap_seconds.has_value()) {
-        snapshot.comparison.lap_delta_seconds = *snapshot.comparison.secondary_driver->last_lap_seconds -
-                                                *snapshot.comparison.primary_driver->last_lap_seconds;
-    }
-}
-
-void App::update_driver_laps(core::AppSnapshot& snapshot) const {
-    snapshot.driver_laps.clear();
-    if (snapshot.leaderboard.empty()) {
-        return;
-    }
-    const auto primary_index = std::clamp(selected_driver_index_.load(), 0, static_cast<int>(snapshot.leaderboard.size()) - 1);
-    const auto driver_number = snapshot.leaderboard.at(primary_index).driver_number;
-    for (const auto& lap : snapshot.laps) {
-        if (lap.driver_number == driver_number) {
-            snapshot.driver_laps.push_back(lap);
-        }
-    }
-    std::sort(snapshot.driver_laps.begin(), snapshot.driver_laps.end(), [](const auto& a, const auto& b) {
-        return a.lap_number.value_or(0) > b.lap_number.value_or(0);
-    });
 }
 
 }  // namespace f1dash::app

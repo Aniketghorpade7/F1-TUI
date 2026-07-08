@@ -218,46 +218,19 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         laps.push_back(lap);
     }
 
-    models::Comparison comparison;
-    if (!leaderboard.empty()) {
-        comparison.primary_driver = leaderboard.front();
-        const auto lap = latest_laps.find(leaderboard.front().driver_number);
-        if (lap != latest_laps.end()) {
-            comparison.primary_lap = lap->second;
-        }
-    }
-    if (leaderboard.size() > 1U) {
-        comparison.secondary_driver = leaderboard.at(1);
-        const auto lap = latest_laps.find(leaderboard.at(1).driver_number);
-        if (lap != latest_laps.end()) {
-            comparison.secondary_lap = lap->second;
-        }
-    }
-    if (comparison.primary_driver.has_value() && comparison.secondary_driver.has_value() &&
-        comparison.primary_driver->last_lap_seconds.has_value() &&
-        comparison.secondary_driver->last_lap_seconds.has_value()) {
-        comparison.lap_delta_seconds = *comparison.secondary_driver->last_lap_seconds -
-                                       *comparison.primary_driver->last_lap_seconds;
-    }
-
     return core::AppSnapshot{
         .leaderboard = std::move(leaderboard),
         .laps = std::move(laps),
         .weather = weather,
         .session = session,
-        .comparison = comparison,
         .error_message = std::nullopt,
         .last_updated = std::chrono::system_clock::now(),
         .loading = false,
-        .current_tab = 0,
         .pit_stops = {},
         .driver_standings = {},
         .constructor_standings = {},
         .track_coordinates = {},
-        .historical_sessions = {},
-        .show_session_selector = false,
-        .selected_session_idx = 0,
-        .driver_laps = {}
+        .historical_sessions = {}
     };
 }
 

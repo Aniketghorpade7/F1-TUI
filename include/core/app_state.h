@@ -1,6 +1,5 @@
 #pragma once
 
-#include "models/comparison.h"
 #include "models/driver.h"
 #include "models/lap.h"
 #include "models/session.h"
@@ -17,26 +16,22 @@
 
 namespace f1dash::core {
 
+// Pure data published by the network thread. Transient UI state (current tab,
+// selection, open dialogs) lives in the UI components, not here.
 struct AppSnapshot {
     std::vector<models::Driver> leaderboard;
     std::vector<models::Lap> laps;
     models::Weather weather;
     models::Session session;
-    models::Comparison comparison;
     std::optional<std::string> error_message;
     std::chrono::system_clock::time_point last_updated{};
     bool loading{true};
 
-    // New fields
-    int current_tab{0}; // 0: Live, 1: Laps & Pit & Track, 2: Championship Standings
     std::vector<models::PitStop> pit_stops;
     std::vector<models::DriverStanding> driver_standings;
     std::vector<models::ConstructorStanding> constructor_standings;
     std::vector<std::pair<float, float>> track_coordinates;
     std::vector<models::Session> historical_sessions;
-    bool show_session_selector{false};
-    int selected_session_idx{0};
-    std::vector<models::Lap> driver_laps; // Laps of currently selected driver
 };
 
 class AppState {
@@ -54,4 +49,3 @@ private:
 };
 
 }  // namespace f1dash::core
-

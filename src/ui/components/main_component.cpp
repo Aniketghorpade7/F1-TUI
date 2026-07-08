@@ -1,0 +1,157 @@
+#include "ui/components/main_component.h"
+
+#include "core/derived.h"
+
+#include <ftxui/component/event.hpp>
+#include <ftxui/dom/elements.hpp>
+
+#include <string>
+#include <utility>
+
+namespace f1dash::ui {
+
+MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
+    : state_{state}, callbacks_{std::move(callbacks)} {
+    tab_bar_ = std::make_shared<TabBarComponent>(
+        [this] { return current_tab_; },
+        [this](int tab) { current_tab_ = tab; });
+
+    leaderboard_ = std::make_shared<LeaderboardComponent>(
+        [this]() -> const core::AppSnapshot& { return snapshot_; },
+        [this] { return selected_driver_; },
+        [this](int index) {
+            selected_driver_ = core::clamp_driver_index(snapshot_, index);
+            focused_panel_ = 0;
+        },
+        [this] { return focused_panel_ == 0; });
+
+    selector_ = std::make_shared<SessionSelectorComponent>(
+        [this]() -> const core::AppSnapshot& { return snapshot_; },
+        [this](const models::Session& session) {
+            selector_open_ = false;
+            callbacks_.select_session(std::to_string(session.session_key));
+        },
+        [this] { selector_open_ = false; });
+}
+
+ftxui::Element MainComponent::Render() {
+    using namespace ftxui;
+
+    snapshot_ = state_.snapshot();
+    selected_driver_ = core::clamp_driver_index(snapshot_, selected_driver_);
+
+    Element content = text("No data");
+
+    if (current_tab_ == 0) {
+        auto left_column = vbox({
+            leaderboard_->Render() | flex_grow,
+            weather_.render(snapshot_.weather, focused_panel_ == 2) | size(HEIGHT, GREATER_THAN, 10),
+        });
+
+        const auto comparison = core::derive_comparison(snapshot_, selected_driver_);
+        auto right_column = vbox({
+            comparison_.render(comparison, focused_panel_ == 1) | flex_grow,
+            window(text(" SESSION INFO") | bold | color(Color::Cyan),
+                   vbox({
+                       hbox(text("Type: ") | color(Color::GrayLight), text(snapshot_.session.session_type)),
+                       hbox(text("Country: ") | color(Color::GrayLight),
+                            text(snapshot_.session.country_name.empty() ? "--" : snapshot_.session.country_name)),
+                       hbox(text("Circuit: ") | color(Color::GrayLight),
+                            text(snapshot_.session.circuit_short_name.empty() ? "--" : snapshot_.session.circuit_short_name)),
+                       hbox(text("Session key: ") | color(Color::GrayLight),
+                            text(std::to_string(snapshot_.session.session_key))),
+                   })) |
+                color(focused_panel_ == 3 ? Color::Yellow : Color::BlueLight) | size(HEIGHT, GREATER_THAN, 10),
+        });
+
+        content = hbox({
+            left_column | flex_grow,
+            right_column | flex_grow,
+        }) | flex;
+    } else if (current_tab_ == 1) {
+        content = analytics_.render(snapshot_, core::derive_driver_laps(snapshot_, selected_driver_));
+    } else if (current_tab_ == 2) {
+        content = standings_.render(snapshot_);
+    }
+
+    auto main_layout = vbox({
+        hbox({
+            header_.render(snapshot_) | flex_grow,
+            window(text(" TABS "), tab_bar_->Render()) | size(HEIGHT, EQUAL, 3),
+        }) | size(HEIGHT, EQUAL, 3),
+        content,
+        footer_.render(snapshot_, focused_panel_) | size(HEIGHT, EQUAL, 3),
+    }) | bgcolor(Color::RGB(12, 15, 21));
+
+    if (selector_open_ && !snapshot_.historical_sessions.empty()) {
+        return dbox({
+            main_layout,
+            selector_->Render(),
+        });
+    }
+
+    return main_layout;
+}
+
+bool MainComponent::OnEvent(ftxui::Event event) {
+    using namespace ftxui;
+
+    if (event == Event::Character('q') || event == Event::Character('Q')) {
+        callbacks_.quit();
+        return true;
+    }
+    if (event == Event::Character('r') || event == Event::Character('R')) {
+        callbacks_.refresh_now();
+        return true;
+    }
+    if (event == Event::Character('s') || event == Event::Character('S')) {
+        if (!snapshot_.historical_sessions.empty()) {
+            selector_open_ = !selector_open_;
+        }
+        return true;
+    }
+    if (event == Event::Escape) {
+        selector_open_ = false;
+        return true;
+    }
+    if (event == Event::Character('1')) {
+        current_tab_ = 0;
+        return true;
+    }
+    if (event == Event::Character('2')) {
+        current_tab_ = 1;
+        return true;
+    }
+    if (event == Event::Character('3')) {
+        current_tab_ = 2;
+        return true;
+    }
+
+    // Modal: while the selector is open it receives everything else.
+    if (selector_open_) {
+        return selector_->OnEvent(event);
+    }
+
+    if (event == Event::Tab) {
+        focused_panel_ = (focused_panel_ + 1) % k_focusable_panels;
+        return true;
+    }
+
+    if (event.is_mouse()) {
+        if (tab_bar_->OnEvent(event)) {
+            return true;
+        }
+        if (current_tab_ == 0 && leaderboard_->OnEvent(event)) {
+            return true;
+        }
+        return false;
+    }
+
+    // Remaining keyboard input goes to the focused panel.
+    if (current_tab_ == 0 && focused_panel_ == 0) {
+        return leaderboard_->OnEvent(event);
+    }
+    return false;
+}
+
+}  // namespace f1dash::ui

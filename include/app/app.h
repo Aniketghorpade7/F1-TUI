@@ -3,10 +3,13 @@
 #include "api/api_client.h"
 #include "core/app_state.h"
 #include "parser/openf1_parser.h"
-#include "ui/renderer.h"
 
 #include <atomic>
+#include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace f1dash::app {
 
@@ -18,24 +21,21 @@ public:
 private:
     void refresh_once();
     void network_loop(std::stop_token stop_token);
-    void update_comparison(core::AppSnapshot& snapshot) const;
-    void update_driver_laps(core::AppSnapshot& snapshot) const;
+    [[nodiscard]] std::string current_session_key();
+    void select_session(std::string session_key);
 
     api::ApiClient api_client_;
     parser::OpenF1Parser parser_;
     core::AppState state_;
-    ui::Renderer renderer_;
     std::atomic_bool refresh_requested_{true};
-    int focused_widget_{0};
-    std::atomic_int selected_driver_index_{0};
+    bool rate_limit_backoff_{false};  // network-thread-only
 
-    // New member variables
+    // Written by the UI thread (session selector), read by the network thread.
+    std::mutex session_key_mutex_;
     std::string selected_session_key_{"latest"};
-    std::string loaded_location_session_key_{""};
-    std::atomic_int current_tab_{0};
-    std::atomic_bool show_session_selector_{false};
-    std::atomic_int selected_session_idx_{0};
 
+    // Network-thread-only caches; published to the UI via the snapshot.
+    std::string loaded_location_session_key_{};
     std::vector<models::Session> historical_sessions_;
     std::vector<std::pair<float, float>> track_coordinates_;
     std::vector<models::PitStop> pit_stops_;
