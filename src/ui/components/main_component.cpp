@@ -1,6 +1,7 @@
 #include "ui/components/main_component.h"
 
 #include "core/derived.h"
+#include "platform/time_compat.h"
 #include "ui/help_overlay.h"
 
 #include <fmt/chrono.h>
@@ -24,7 +25,8 @@ ftxui::Element connection_banner(const core::AppSnapshot& snapshot) {
     std::string detail = "no data received yet";
     if (snapshot.last_updated.time_since_epoch().count() != 0) {
         const std::time_t t = std::chrono::system_clock::to_time_t(snapshot.last_updated);
-        std::tm tm = *std::localtime(&t);
+        std::tm tm{};
+        platform::localtime_local(t, tm);
         detail = fmt::format("showing data from {:%H:%M:%S}", tm);
     }
     return text(fmt::format(" ⚠  Connection lost — {}, retrying… ", detail)) |

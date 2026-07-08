@@ -27,14 +27,14 @@ Also required: CMake ≥ 3.20 and a C++20 compiler (GCC 10+, Clang 12+, or Apple
 
 ## Platform support
 
-The code is portable C++20, but it currently uses a few POSIX time/environment calls (`gmtime_r`, `timegm`, `$HOME`/`$XDG_CONFIG_HOME`).
+The code is portable C++20. Platform differences (POSIX `gmtime_r`/`timegm` vs. MSVC `gmtime_s`/`_mkgmtime`, and `$HOME`/`$XDG_CONFIG_HOME` vs. `%APPDATA%`) are handled behind `include/platform/time_compat.h` and a small `#ifdef` in the config path, so all major desktop platforms build from the same source.
 
 | Platform | Status | Notes |
 | --- | --- | --- |
 | **Linux** | ✅ Supported (primary target) | Builds and runs directly; all dependencies are in the standard repos. |
-| **macOS** | ✅ Supported | The POSIX time functions are available on macOS; install the dependencies with Homebrew and build with AppleClang/Clang. |
-| **Windows (WSL / MSYS2 / MinGW)** | ✅ Supported | Under WSL it behaves exactly like Linux. MSYS2/MinGW provide the POSIX functions too. |
-| **Windows (native MSVC)** | ⚠️ Not out of the box | MSVC lacks `gmtime_r`/`timegm` (it has `gmtime_s`/`_mkgmtime`) and uses `%APPDATA%` rather than `$HOME`. Small shims in `src/app/app.cpp` and `src/core/config.cpp` would be needed. The UI stack (FTXUI, libcurl, fmt, json) is itself fully Windows-capable. |
+| **macOS** | ✅ Supported | Install the dependencies with Homebrew and build with AppleClang/Clang. |
+| **Windows (native MSVC)** | ✅ Supported | Build with Visual Studio / MSVC; get the dependencies from vcpkg (see below). Config is stored under `%APPDATA%\f1dash`. |
+| **Windows (WSL / MSYS2 / MinGW)** | ✅ Supported | Under WSL it behaves exactly like Linux; MSYS2/MinGW work with their MinGW GCC toolchain. |
 
 Any terminal with mouse support (kitty, alacritty, gnome-terminal, iTerm2, Windows Terminal, tmux with `mouse on`) gets the full clickable/scroll experience; keyboard-only terminals still work.
 
@@ -56,19 +56,42 @@ sudo apt install build-essential cmake libcurl4-openssl-dev nlohmann-json3-dev l
 brew install cmake curl nlohmann-json fmt
 ```
 
-(FTXUI is downloaded automatically during the CMake configure step — no manual install needed.)
+### Windows (native MSVC, via [vcpkg](https://vcpkg.io))
+Install Visual Studio 2022 (with the "Desktop development with C++" workload) and vcpkg, then:
+```powershell
+vcpkg install curl fmt nlohmann-json
+```
+
+### Windows (MSYS2 / MinGW)
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake \
+                   mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-fmt \
+                   mingw-w64-ucrt-x86_64-nlohmann-json
+```
+
+(FTXUI is downloaded automatically during the CMake configure step — no manual install needed on any platform.)
 
 ## Build & run
 
+### Linux / macOS / WSL / MSYS2
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./build/f1dash
 ```
 
+### Windows (native MSVC)
+Point CMake at the vcpkg toolchain, then build and run the Release binary:
+```powershell
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build build --config Release
+.\build\Release\f1dash.exe
+```
+Use [Windows Terminal](https://aka.ms/terminal) (not the legacy console) for colours and mouse support.
+
 The binary needs network access to `api.openf1.org`. Build options:
 
-- `-DF1DASH_WARNINGS_AS_ERRORS=ON` — promote warnings to errors (`-Wall -Wextra -Wpedantic` are always on).
+- `-DF1DASH_WARNINGS_AS_ERRORS=ON` — promote warnings to errors (`-Wall -Wextra -Wpedantic`, or `/W4` on MSVC, are always on).
 
 ## Controls
 
@@ -113,6 +136,7 @@ F1-TUI/
 │   ├── core/                # AppState (shared snapshot), config, derived (pure UI-thread helpers)
 │   ├── models/              # plain data structs (Driver, Lap, Session, Meeting, Standings, …)
 │   ├── parser/              # OpenF1Parser — pure JSON → domain models
+│   ├── platform/            # time_compat.h — POSIX/MSVC time-function shims
 │   └── ui/
 │       ├── components/      # interactive FTXUI components (main, tab bar, leaderboard,
 │       │                    #   analytics, standings, session selector, options, footer)

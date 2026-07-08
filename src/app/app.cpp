@@ -1,5 +1,6 @@
 #include "app/app.h"
 
+#include "platform/time_compat.h"
 #include "ui/components/main_component.h"
 
 #include <fmt/format.h>
@@ -57,9 +58,9 @@ std::string iso_add(const std::string& iso, long offset_seconds) {
     }
     tm.tm_year -= 1900;
     tm.tm_mon -= 1;
-    const auto when = timegm(&tm) + offset_seconds;
+    const auto when = platform::timegm_utc(tm) + offset_seconds;
     std::tm out{};
-    gmtime_r(&when, &out);
+    platform::gmtime_utc(when, out);
     char buffer[20];
     std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &out);
     return buffer;
@@ -68,7 +69,7 @@ std::string iso_add(const std::string& iso, long offset_seconds) {
 std::string utc_now_iso(long offset_seconds) {
     const auto when = std::time(nullptr) + offset_seconds;
     std::tm out{};
-    gmtime_r(&when, &out);
+    platform::gmtime_utc(when, out);
     char buffer[20];
     std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &out);
     return buffer;
@@ -470,7 +471,7 @@ void App::maybe_queue_standings() {
 
     std::tm tm{};
     const std::time_t t = std::time(nullptr);
-    gmtime_r(&t, &tm);
+    platform::gmtime_utc(t, tm);
     const std::string year = std::to_string(tm.tm_year + 1900);
     char now_iso[20];
     std::strftime(now_iso, sizeof(now_iso), "%Y-%m-%dT%H:%M:%S", &tm);

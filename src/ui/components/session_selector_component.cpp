@@ -1,6 +1,7 @@
 #include "ui/components/session_selector_component.h"
 
 #include "core/derived.h"
+#include "platform/time_compat.h"
 
 #include <ctime>
 #include <fmt/format.h>
@@ -18,7 +19,7 @@ namespace {
 std::string now_utc_iso() {
     const std::time_t t = std::time(nullptr);
     std::tm tm{};
-    gmtime_r(&t, &tm);
+    platform::gmtime_utc(t, tm);
     char buffer[20];
     std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &tm);
     return buffer;

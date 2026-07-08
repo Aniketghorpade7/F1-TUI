@@ -59,7 +59,10 @@ target_link_libraries(f1dash
         ftxui::component)
 
 if (MSVC)
-    target_compile_options(f1dash PRIVATE /W4)
+    target_compile_options(f1dash PRIVATE /W4 /utf-8)
+    # std::getenv / std::sscanf are flagged as "unsafe" by the MSVC CRT; the
+    # portable, secure time calls live in platform/time_compat.h.
+    target_compile_definitions(f1dash PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
     target_compile_options(f1dash PRIVATE -Wall -Wextra -Wpedantic)
 endif()

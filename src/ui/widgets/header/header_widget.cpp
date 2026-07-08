@@ -1,5 +1,7 @@
 #include "ui/widgets/header/header_widget.h"
 
+#include "platform/time_compat.h"
+
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 
@@ -15,7 +17,8 @@ ftxui::Element HeaderWidget::render(const core::AppSnapshot& snapshot) const {
         updated = "waiting for data";
     } else {
         std::time_t t = std::chrono::system_clock::to_time_t(snapshot.last_updated);
-        std::tm tm = *std::localtime(&t);
+        std::tm tm{};
+        platform::localtime_local(t, tm);
         updated = fmt::format("{:%H:%M:%S}", tm);
     }
 
