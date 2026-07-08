@@ -2,34 +2,106 @@
 
 #include "ui/components/main_component.h"
 
+#include <fmt/format.h>
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 
 #include <algorithm>
-#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <exception>
-#include <map>
+#include <fstream>
 #include <nlohmann/json.hpp>
 
 namespace f1dash::app {
 namespace {
 
-constexpr auto k_refresh_interval = std::chrono::seconds{2};
-// OpenF1's free tier allows 3 req/s and 30 req/min; pace bursts and rest a
-// full minute-budget after a 429.
+// OpenF1 free tier: 3 req/s and 30 req/min. Spacing satisfies the per-second
+// cap; the sliding-window budget (with reserve) satisfies the per-minute cap.
 constexpr auto k_request_spacing = std::chrono::milliseconds{350};
-constexpr auto k_rate_limit_backoff = std::chrono::seconds{30};
+constexpr int k_minute_budget = 28;
+constexpr auto k_budget_window = std::chrono::minutes{1};
+constexpr auto k_rate_limit_cooldown = std::chrono::seconds{60};
+constexpr auto k_throttle_window = std::chrono::minutes{5};
+constexpr auto k_retry_delay = std::chrono::seconds{30};
+constexpr auto k_idle_slice = std::chrono::milliseconds{100};
+
+constexpr auto k_park_delay = std::chrono::minutes{5};        // after repeated failures
+constexpr auto k_idle_probe = std::chrono::seconds{60};       // intervals probe while idle
+constexpr auto k_idle_slow = std::chrono::seconds{120};       // position/laps while idle
+constexpr auto k_full_fetch_timeout = std::chrono::seconds{20};  // one-time large payloads
+constexpr auto k_intervals_window_s = 15 * 60;                // recent-data window
+constexpr auto k_outline_start_offset_s = 10 * 60;            // track outline sample window
+constexpr auto k_outline_window_s = 2 * 60;
+
+constexpr auto k_never = std::chrono::steady_clock::time_point::max();
+
+bool is_rate_limit(const std::string& message) {
+    return message.find("429") != std::string::npos;
+}
+
+// OpenF1 answers zero-match queries with HTTP 404 "No results found."
+bool is_no_results(const std::string& message) {
+    return message.find("404") != std::string::npos;
+}
+
+// Parse the first 19 chars of an ISO timestamp ("2026-07-05T14:00:00"), add
+// an offset, and format back. OpenF1 timestamps are UTC.
+std::string iso_add(const std::string& iso, long offset_seconds) {
+    std::tm tm{};
+    if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
+                    &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) {
+        return iso;
+    }
+    tm.tm_year -= 1900;
+    tm.tm_mon -= 1;
+    const auto when = timegm(&tm) + offset_seconds;
+    std::tm out{};
+    gmtime_r(&when, &out);
+    char buffer[20];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &out);
+    return buffer;
+}
+
+std::string utc_now_iso(long offset_seconds) {
+    const auto when = std::time(nullptr) + offset_seconds;
+    std::tm out{};
+    gmtime_r(&when, &out);
+    char buffer[20];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &out);
+    return buffer;
+}
 
 }  // namespace
 
-App::App() = default;
+App::App() {
+    using std::chrono::seconds;
+    jobs_ = {
+        {Endpoint::SessionsList, seconds{0}, {}},
+        {Endpoint::Drivers, seconds{0}, {}},
+        {Endpoint::Sessions, seconds{300}, {}},
+        {Endpoint::Weather, seconds{60}, {}},
+        {Endpoint::Stints, seconds{60}, {}},
+        {Endpoint::Pit, seconds{60}, {}},
+        {Endpoint::Laps, seconds{15}, {}},
+        {Endpoint::Position, seconds{12}, {}},
+        {Endpoint::Intervals, seconds{6}, {}},
+        {Endpoint::Location, seconds{0}, {}},
+        {Endpoint::SessionResult, seconds{0}, {}},
+    };
+    if (const char* log_path = std::getenv("F1DASH_REQUEST_LOG")) {
+        request_log_path_ = log_path;
+    }
+}
 
 int App::run() {
     auto screen = ftxui::ScreenInteractive::Fullscreen();
     std::jthread network_thread{[this, &screen](std::stop_token stop_token) {
         while (!stop_token.stop_requested()) {
-            network_loop(stop_token);
-            screen.PostEvent(ftxui::Event::Custom);
+            if (network_pass(stop_token)) {
+                screen.PostEvent(ftxui::Event::Custom);
+            }
         }
     }};
 
@@ -59,75 +131,265 @@ void App::select_session(std::string session_key) {
     refresh_requested_.store(true);
 }
 
-void App::refresh_once() {
+bool App::network_pass(std::stop_token stop_token) {
+    const auto session_key = current_session_key();
+    if (session_key != active_session_key_) {
+        handle_session_change(session_key);
+    }
+
+    if (refresh_requested_.exchange(false)) {
+        if (session_key == "latest") {
+            mark_due({Endpoint::Intervals, Endpoint::Position, Endpoint::Laps});
+        } else {
+            mark_all_due();
+        }
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    Job* due = nullptr;
+    for (auto& job : jobs_) {
+        if (job.endpoint == Endpoint::SessionResult && session_key == "latest") {
+            continue;
+        }
+        if (job.next_due > now) {
+            continue;
+        }
+        if (due == nullptr || job.next_due < due->next_due) {
+            due = &job;
+        }
+    }
+
+    if (due == nullptr || now < cooldown_until_) {
+        std::this_thread::sleep_for(k_idle_slice);
+        return false;
+    }
+
+    wait_for_budget(stop_token);
+    if (stop_token.stop_requested()) {
+        return false;
+    }
+
+    return execute_job(*due, session_key);
+}
+
+void App::wait_for_budget(std::stop_token stop_token) {
+    for (;;) {
+        if (stop_token.stop_requested()) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        while (!request_times_.empty() && now - request_times_.front() >= k_budget_window) {
+            request_times_.pop_front();
+        }
+        if (static_cast<int>(request_times_.size()) >= k_minute_budget) {
+            std::this_thread::sleep_for(k_idle_slice);
+            continue;
+        }
+        if (now - last_request_ < k_request_spacing) {
+            std::this_thread::sleep_for(k_request_spacing - (now - last_request_));
+            continue;
+        }
+        return;
+    }
+}
+
+bool App::execute_job(Job& job, const std::string& session_key) {
+    std::string endpoint_path;
+    std::map<std::string, std::string> query{{"session_key", session_key}};
+    std::optional<std::chrono::seconds> timeout_override;
+    // A 404 on the recent-window intervals refresh specifically means the live
+    // session has gone quiet, which drives idle mode (other 404s just park).
+    bool windowed_intervals = false;
+
+    switch (job.endpoint) {
+        case Endpoint::SessionsList:
+            endpoint_path = "/sessions";
+            query = {{"session_type", "Race"}};
+            break;
+        case Endpoint::Drivers: endpoint_path = "/drivers"; break;
+        case Endpoint::Sessions: endpoint_path = "/sessions"; break;
+        case Endpoint::Weather: endpoint_path = "/weather"; break;
+        case Endpoint::Stints: endpoint_path = "/stints"; break;
+        case Endpoint::Pit: endpoint_path = "/pit"; break;
+        case Endpoint::Laps: endpoint_path = "/laps"; break;
+        case Endpoint::Position: endpoint_path = "/position"; break;
+        case Endpoint::Intervals:
+            endpoint_path = "/intervals";
+            if (bodies_.find(Endpoint::Intervals) == bodies_.end()) {
+                // First fetch per session: full history (can be MBs for a
+                // finished race), so allow a longer timeout.
+                timeout_override = k_full_fetch_timeout;
+            } else {
+                // Refresh: only recent records; tiny during live running.
+                query.emplace("date>", utc_now_iso(-k_intervals_window_s));
+                windowed_intervals = true;
+            }
+            break;
+        case Endpoint::Location: {
+            // Track outline: one driver over a 2-minute window mid-session
+            // (the undocumented "limit" filter is rejected with a 404).
+            const auto driver = first_driver_number();
+            const auto start = session_start_iso();
+            if (!driver.has_value() || !start.has_value()) {
+                job.next_due = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+                return false;  // dependencies not cached yet; no request made
+            }
+            endpoint_path = "/location";
+            query.emplace("driver_number", *driver);
+            query.emplace("date>", iso_add(*start, k_outline_start_offset_s));
+            query.emplace("date<", iso_add(*start, k_outline_start_offset_s + k_outline_window_s));
+            break;
+        }
+        case Endpoint::SessionResult: endpoint_path = "/session_result"; break;
+    }
+
     state_.set_loading(true);
 
-    const auto session_key = current_session_key();
+    const auto started = std::chrono::steady_clock::now();
+    last_request_ = started;
+    request_times_.push_back(started);
+    log_request(endpoint_path);
 
-    const auto fetch = [this](const std::string& endpoint, const std::map<std::string, std::string>& query) {
-        std::this_thread::sleep_for(k_request_spacing);
-        return api_client_.get(endpoint, query).body;
-    };
+    std::string body;
+    try {
+        body = api_client_.get(endpoint_path, query, timeout_override).body;
+    } catch (const std::exception& error) {
+        const std::string message{error.what()};
+        const auto now = std::chrono::steady_clock::now();
+        if (is_no_results(message)) {
+            // OpenF1 answers "no matching data" with a 404. This is a data gap,
+            // not a failure: an idle/not-yet-started live session, a dataless or
+            // future session, or an endpoint this session simply has no data for.
+            // Keep whatever is cached, don't flash an error, and probe/park
+            // rather than churn on the 30s retry path.
+            job.failures = 0;
+            if (windowed_intervals) {
+                session_idle_ = true;
+                job.next_due = now + k_idle_probe;
+            } else {
+                job.next_due = now + k_park_delay;
+            }
+            state_.set_loading(false);
+            return false;
+        }
+        if (is_rate_limit(message)) {
+            cooldown_until_ = now + k_rate_limit_cooldown;
+            throttle_until_ = now + k_throttle_window;
+            state_.set_error(message + " - cooling down for 60s");
+        } else {
+            state_.set_error(message);
+        }
+        ++job.failures;
+        job.next_due = now + (job.failures >= 3 ? std::chrono::steady_clock::duration{k_park_delay}
+                                                : std::chrono::steady_clock::duration{k_retry_delay});
+        return true;  // error state changed; wake the UI
+    }
+    job.failures = 0;
 
-    if (historical_sessions_.empty()) {
-        try {
-            const auto sessions_json = fetch("/sessions", {{"session_type", "Race"}});
-            historical_sessions_ = parser_.parse_sessions(sessions_json);
-        } catch (...) {}
+    // Fresh interval records prove the session is active again: restore the
+    // fast cadences and pull position/laps forward immediately.
+    if (windowed_intervals && session_idle_) {
+        session_idle_ = false;
+        mark_due({Endpoint::Position, Endpoint::Laps});
     }
 
-    const std::map<std::string, std::string> session_query{{"session_key", session_key}};
-
-    const auto drivers = fetch("/drivers", session_query);
-    const auto positions = fetch("/position", session_query);
-    const auto weather = fetch("/weather", session_query);
-    const auto sessions = fetch("/sessions", session_query);
-    const auto laps = fetch("/laps", session_query);
-    const auto intervals = fetch("/intervals", session_query);
-    const auto stints = fetch("/stints", session_query);
-
-    auto snapshot = parser_.parse_snapshot(drivers, positions, weather, sessions, laps, intervals, stints);
-
-    if (loaded_location_session_key_ != session_key) {
-        try {
-            const auto pit_json = fetch("/pit", session_query);
-            pit_stops_ = parser_.parse_pit_stops(pit_json, snapshot.leaderboard);
-
-            const auto loc_json = fetch("/location", {{"session_key", session_key}, {"limit", "300"}});
-            track_coordinates_ = parser_.parse_location(loc_json);
-            loaded_location_session_key_ = session_key;
-        } catch (...) {}
+    // Schedule the next run: historical sessions are immutable, so every job
+    // runs once; on "latest", cadenced jobs repeat (slowed while the session
+    // is idle, doubled while throttled after a 429).
+    const bool live = session_key == "latest";
+    if (!live || job.live_period == std::chrono::seconds{0}) {
+        job.next_due = k_never;
+    } else {
+        auto period = job.live_period;
+        if (session_idle_) {
+            if (job.endpoint == Endpoint::Intervals) {
+                period = k_idle_probe;
+            } else if (job.endpoint == Endpoint::Position || job.endpoint == Endpoint::Laps) {
+                period = k_idle_slow;
+            }
+        }
+        if (std::chrono::steady_clock::now() < throttle_until_) {
+            period *= 2;
+        }
+        job.next_due = std::chrono::steady_clock::now() + period;
     }
 
+    try {
+        switch (job.endpoint) {
+            case Endpoint::SessionsList:
+                historical_sessions_ = parser_.parse_sessions(body);
+                break;
+            case Endpoint::Location:
+                track_coordinates_ = parser_.parse_location(body);
+                break;
+            case Endpoint::Sessions:
+                if (live) {
+                    detect_session_rollover(body);
+                }
+                bodies_[job.endpoint] = std::move(body);
+                break;
+            default:
+                bodies_[job.endpoint] = std::move(body);
+                break;
+        }
+        publish_snapshot(session_key);
+    } catch (const std::exception& error) {
+        state_.set_error(error.what());
+        job.next_due = std::chrono::steady_clock::now() + k_retry_delay;
+    }
+    return true;
+}
+
+bool App::publish_snapshot(const std::string& session_key) {
+    static constexpr Endpoint k_core[] = {Endpoint::Drivers, Endpoint::Position, Endpoint::Weather,
+                                          Endpoint::Sessions, Endpoint::Laps, Endpoint::Intervals,
+                                          Endpoint::Stints};
+    for (const auto endpoint : k_core) {
+        if (bodies_.find(endpoint) == bodies_.end()) {
+            return false;  // still filling the initial set; keep showing old data
+        }
+    }
+
+    auto snapshot = parser_.parse_snapshot(bodies_.at(Endpoint::Drivers), bodies_.at(Endpoint::Position),
+                                           bodies_.at(Endpoint::Weather), bodies_.at(Endpoint::Sessions),
+                                           bodies_.at(Endpoint::Laps), bodies_.at(Endpoint::Intervals),
+                                           bodies_.at(Endpoint::Stints));
+
+    if (const auto pit = bodies_.find(Endpoint::Pit); pit != bodies_.end()) {
+        try {
+            pit_stops_ = parser_.parse_pit_stops(pit->second, snapshot.leaderboard);
+        } catch (...) {}
+    }
     snapshot.pit_stops = pit_stops_;
     snapshot.track_coordinates = track_coordinates_;
     snapshot.historical_sessions = historical_sessions_;
 
     if (session_key != "latest") {
-        try {
-            const auto results_json = fetch("/session_result", session_query);
-            auto results = nlohmann::json::parse(results_json);
-            std::vector<models::DriverStanding> ds;
-            for (const auto& item : results) {
-                models::DriverStanding standing;
-                standing.position = item.value("position", 0);
-                standing.points = static_cast<int>(item.value("points", 0.0));
-                int drv_num = item.value("driver_number", 0);
-                standing.driver_name = std::to_string(drv_num);
-                for (const auto& d : snapshot.leaderboard) {
-                    if (d.driver_number == drv_num) {
-                        standing.driver_name = d.full_name;
-                        standing.team_name = d.team_name;
-                        break;
+        if (const auto results = bodies_.find(Endpoint::SessionResult); results != bodies_.end()) {
+            try {
+                auto parsed = nlohmann::json::parse(results->second);
+                std::vector<models::DriverStanding> ds;
+                for (const auto& item : parsed) {
+                    models::DriverStanding standing;
+                    standing.position = item.value("position", 0);
+                    standing.points = static_cast<int>(item.value("points", 0.0));
+                    int drv_num = item.value("driver_number", 0);
+                    standing.driver_name = std::to_string(drv_num);
+                    for (const auto& d : snapshot.leaderboard) {
+                        if (d.driver_number == drv_num) {
+                            standing.driver_name = d.full_name;
+                            standing.team_name = d.team_name;
+                            break;
+                        }
                     }
+                    ds.push_back(standing);
                 }
-                ds.push_back(standing);
-            }
-            std::sort(ds.begin(), ds.end(), [](const auto& a, const auto& b) {
-                return a.position < b.position;
-            });
-            snapshot.driver_standings = ds;
-        } catch (...) {}
+                std::sort(ds.begin(), ds.end(), [](const auto& a, const auto& b) {
+                    return a.position < b.position;
+                });
+                snapshot.driver_standings = ds;
+            } catch (...) {}
+        }
     }
 
     if (snapshot.driver_standings.empty()) {
@@ -159,31 +421,106 @@ void App::refresh_once() {
     };
 
     state_.replace(std::move(snapshot));
+    return true;
 }
 
-void App::network_loop(std::stop_token stop_token) {
-    if (refresh_requested_.exchange(false)) {
-        try {
-            refresh_once();
-            rate_limit_backoff_ = false;
-        } catch (const std::exception& error) {
-            const std::string message{error.what()};
-            rate_limit_backoff_ = message.find("429") != std::string::npos;
-            state_.set_error(rate_limit_backoff_ ? message + " - pausing 30s before retrying" : message);
+void App::handle_session_change(const std::string& session_key) {
+    active_session_key_ = session_key;
+    session_idle_ = false;
+    bodies_.clear();
+    pit_stops_.clear();
+    track_coordinates_.clear();
+    for (auto& job : jobs_) {
+        if (job.endpoint != Endpoint::SessionsList) {
+            job.next_due = {};
         }
     }
+    state_.set_loading(true);
+}
 
-    const auto deadline = std::chrono::steady_clock::now() +
-                          (rate_limit_backoff_ ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(k_rate_limit_backoff)
-                                               : std::chrono::duration_cast<std::chrono::steady_clock::duration>(k_refresh_interval));
-    while (!stop_token.stop_requested() && std::chrono::steady_clock::now() < deadline) {
-        if (refresh_requested_.load()) {
+void App::detect_session_rollover(const std::string& sessions_body) {
+    try {
+        const auto parsed = nlohmann::json::parse(sessions_body);
+        if (!parsed.is_array() || parsed.empty()) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds{100});
-    }
+        const int key = parsed.back().value("session_key", 0);
+        if (key != 0 && live_session_key_seen_ != 0 && key != live_session_key_seen_) {
+            // "latest" now points at a new session: force a full reload.
+            active_session_key_.clear();
+        }
+        live_session_key_seen_ = key;
+    } catch (...) {}
+}
 
-    refresh_requested_.store(true);
+std::optional<std::string> App::first_driver_number() const {
+    const auto drivers = bodies_.find(Endpoint::Drivers);
+    if (drivers == bodies_.end()) {
+        return std::nullopt;
+    }
+    try {
+        const auto parsed = nlohmann::json::parse(drivers->second);
+        if (!parsed.is_array() || parsed.empty()) {
+            return std::nullopt;
+        }
+        const int number = parsed.front().value("driver_number", 0);
+        if (number == 0) {
+            return std::nullopt;
+        }
+        return std::to_string(number);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+std::optional<std::string> App::session_start_iso() const {
+    const auto sessions = bodies_.find(Endpoint::Sessions);
+    if (sessions == bodies_.end()) {
+        return std::nullopt;
+    }
+    try {
+        const auto parsed = nlohmann::json::parse(sessions->second);
+        if (!parsed.is_array() || parsed.empty()) {
+            return std::nullopt;
+        }
+        auto start = parsed.back().value("date_start", std::string{});
+        if (start.size() < 19) {
+            return std::nullopt;
+        }
+        return start.substr(0, 19);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+void App::mark_due(std::initializer_list<Endpoint> endpoints) {
+    for (auto& job : jobs_) {
+        for (const auto endpoint : endpoints) {
+            if (job.endpoint == endpoint) {
+                job.next_due = {};
+            }
+        }
+    }
+}
+
+void App::mark_all_due() {
+    for (auto& job : jobs_) {
+        // The race list and track outline never change; leave them cached.
+        if (job.endpoint != Endpoint::SessionsList && job.endpoint != Endpoint::Location) {
+            job.next_due = {};
+        }
+    }
+}
+
+void App::log_request(const std::string& endpoint_path) {
+    if (request_log_path_.empty()) {
+        return;
+    }
+    std::ofstream log{request_log_path_, std::ios::app};
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    log << fmt::format("{} {}\n", now, endpoint_path);
 }
 
 }  // namespace f1dash::app

@@ -5,7 +5,12 @@
 #include "parser/openf1_parser.h"
 
 #include <atomic>
+#include <chrono>
+#include <deque>
+#include <initializer_list>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -13,14 +18,49 @@
 
 namespace f1dash::app {
 
+// The network thread runs a budget-aware fetch scheduler instead of a fixed
+// refresh cycle: every OpenF1 request is a Job with a per-endpoint cadence,
+// and all requests draw from a shared budget (sliding 60s window + minimum
+// spacing) so free-tier compliance (3 req/s, 30 req/min) is structural.
+// Historical sessions are immutable: every job runs once, then never again.
 class App {
 public:
     App();
     int run();
 
 private:
-    void refresh_once();
-    void network_loop(std::stop_token stop_token);
+    enum class Endpoint {
+        SessionsList,   // /sessions?session_type=Race — selector list, once per run
+        Drivers,        // static per session
+        Sessions,       // session info; re-polled slowly on "latest" to catch rollover
+        Weather,
+        Stints,
+        Pit,
+        Laps,
+        Position,
+        Intervals,      // hottest data: the GAP column
+        Location,       // track outline, static per session
+        SessionResult,  // historical sessions only
+    };
+
+    struct Job {
+        Endpoint endpoint;
+        std::chrono::seconds live_period;                   // 0 => fetch once per session
+        std::chrono::steady_clock::time_point next_due{};  // default-init: due immediately
+        int failures{0};                                    // consecutive; 3+ parks the job
+    };
+
+    bool network_pass(std::stop_token stop_token);
+    bool execute_job(Job& job, const std::string& session_key);
+    bool publish_snapshot(const std::string& session_key);
+    [[nodiscard]] std::optional<std::string> first_driver_number() const;
+    [[nodiscard]] std::optional<std::string> session_start_iso() const;
+    void handle_session_change(const std::string& session_key);
+    void detect_session_rollover(const std::string& sessions_body);
+    void mark_due(std::initializer_list<Endpoint> endpoints);
+    void mark_all_due();
+    void wait_for_budget(std::stop_token stop_token);
+    void log_request(const std::string& endpoint_path);
     [[nodiscard]] std::string current_session_key();
     void select_session(std::string session_key);
 
@@ -28,17 +68,25 @@ private:
     parser::OpenF1Parser parser_;
     core::AppState state_;
     std::atomic_bool refresh_requested_{true};
-    bool rate_limit_backoff_{false};  // network-thread-only
 
     // Written by the UI thread (session selector), read by the network thread.
     std::mutex session_key_mutex_;
     std::string selected_session_key_{"latest"};
 
-    // Network-thread-only caches; published to the UI via the snapshot.
-    std::string loaded_location_session_key_{};
+    // Everything below is network-thread-only.
+    std::vector<Job> jobs_;
+    std::map<Endpoint, std::string> bodies_;  // latest raw JSON per endpoint
+    std::deque<std::chrono::steady_clock::time_point> request_times_;  // sliding minute window
+    std::chrono::steady_clock::time_point last_request_{};
+    std::chrono::steady_clock::time_point cooldown_until_{};  // hard pause after a 429
+    std::chrono::steady_clock::time_point throttle_until_{};  // doubled cadences after a 429
+    bool session_idle_{false};  // recent-window intervals probe found no fresh data
+    std::string active_session_key_{};
+    int live_session_key_seen_{0};
     std::vector<models::Session> historical_sessions_;
     std::vector<std::pair<float, float>> track_coordinates_;
     std::vector<models::PitStop> pit_stops_;
+    std::string request_log_path_;  // from F1DASH_REQUEST_LOG, empty = off
 };
 
 }  // namespace f1dash::app
