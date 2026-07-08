@@ -210,7 +210,8 @@ bool App::execute_job(Job& job, const std::string& session_key) {
     switch (job.endpoint) {
         case Endpoint::SessionsList:
             endpoint_path = "/sessions";
-            query = {{"session_type", "Race"}};
+            query = {};  // all sessions, all types; grouped into weekends in the UI
+            timeout_override = k_full_fetch_timeout;
             break;
         case Endpoint::Drivers: endpoint_path = "/drivers"; break;
         case Endpoint::Sessions: endpoint_path = "/sessions"; break;
@@ -351,19 +352,24 @@ bool App::execute_job(Job& job, const std::string& session_key) {
 }
 
 bool App::publish_snapshot(const std::string& session_key) {
-    static constexpr Endpoint k_core[] = {Endpoint::Drivers, Endpoint::Position, Endpoint::Weather,
-                                          Endpoint::Sessions, Endpoint::Laps, Endpoint::Intervals,
-                                          Endpoint::Stints};
-    for (const auto endpoint : k_core) {
-        if (bodies_.find(endpoint) == bodies_.end()) {
-            return false;  // still filling the initial set; keep showing old data
-        }
+    // The driver list is the anchor: without it there is nothing to show, so we
+    // keep the previous snapshot until it arrives. Every other endpoint is
+    // optional — some sessions (e.g. practice) have no position or interval
+    // data, and requiring all of them would leave such sessions never
+    // displaying. Missing bodies parse as empty arrays.
+    if (bodies_.find(Endpoint::Drivers) == bodies_.end()) {
+        return false;
     }
+    const auto body_or_empty = [this](Endpoint endpoint) -> const std::string& {
+        static const std::string empty = "[]";
+        const auto it = bodies_.find(endpoint);
+        return it == bodies_.end() ? empty : it->second;
+    };
 
-    auto snapshot = parser_.parse_snapshot(bodies_.at(Endpoint::Drivers), bodies_.at(Endpoint::Position),
-                                           bodies_.at(Endpoint::Weather), bodies_.at(Endpoint::Sessions),
-                                           bodies_.at(Endpoint::Laps), bodies_.at(Endpoint::Intervals),
-                                           bodies_.at(Endpoint::Stints));
+    auto snapshot = parser_.parse_snapshot(body_or_empty(Endpoint::Drivers), body_or_empty(Endpoint::Position),
+                                           body_or_empty(Endpoint::Weather), body_or_empty(Endpoint::Sessions),
+                                           body_or_empty(Endpoint::Laps), body_or_empty(Endpoint::Intervals),
+                                           body_or_empty(Endpoint::Stints));
 
     if (const auto pit = bodies_.find(Endpoint::Pit); pit != bodies_.end()) {
         try {

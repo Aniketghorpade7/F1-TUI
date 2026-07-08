@@ -125,18 +125,21 @@ bool MainComponent::OnEvent(ftxui::Event event) {
         callbacks_.quit();
         return true;
     }
+
+    // Modal: while the selector is open it owns all input except quit, so it
+    // can handle Esc itself (step back a level, then close).
+    if (selector_open_) {
+        return selector_->OnEvent(event);
+    }
+
     if (event == Event::Character('r') || event == Event::Character('R')) {
         callbacks_.refresh_now();
         return true;
     }
     if (event == Event::Character('s') || event == Event::Character('S')) {
         if (!snapshot_.historical_sessions.empty()) {
-            selector_open_ = !selector_open_;
+            selector_open_ = true;
         }
-        return true;
-    }
-    if (event == Event::Escape) {
-        selector_open_ = false;
         return true;
     }
     if (event == Event::Character('1')) {
@@ -150,11 +153,6 @@ bool MainComponent::OnEvent(ftxui::Event event) {
     if (event == Event::Character('3')) {
         current_tab_ = 2;
         return true;
-    }
-
-    // Modal: while the selector is open it receives everything else.
-    if (selector_open_) {
-        return selector_->OnEvent(event);
     }
 
     if (event == Event::Tab) {

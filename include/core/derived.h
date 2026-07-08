@@ -2,7 +2,10 @@
 
 #include "core/app_state.h"
 #include "models/comparison.h"
+#include "models/meeting.h"
+#include "models/session.h"
 
+#include <string>
 #include <vector>
 
 namespace f1dash::core {
@@ -18,5 +21,12 @@ namespace f1dash::core {
 
 [[nodiscard]] std::vector<models::Lap> derive_driver_laps(const AppSnapshot& snapshot,
                                                           int selected_driver_index);
+
+// Group sessions into Grand Prix weekends for the two-level selector. Sessions
+// starting after now_iso (an "YYYY-MM-DDTHH:MM:SS" UTC cutoff) are dropped as
+// not-yet-run; weekends are returned newest-first, each weekend's sessions
+// chronological.
+[[nodiscard]] std::vector<models::Meeting> group_sessions_by_meeting(
+    const std::vector<models::Session>& sessions, const std::string& now_iso);
 
 }  // namespace f1dash::core

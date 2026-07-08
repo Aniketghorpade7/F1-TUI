@@ -1,7 +1,9 @@
 #include "core/derived.h"
 
 #include <algorithm>
+#include <map>
 #include <optional>
+#include <vector>
 
 namespace f1dash::core {
 namespace {
@@ -44,6 +46,39 @@ models::Comparison derive_comparison(const AppSnapshot& snapshot, int selected_d
                                        *comparison.primary_driver->last_lap_seconds;
     }
     return comparison;
+}
+
+std::vector<models::Meeting> group_sessions_by_meeting(const std::vector<models::Session>& sessions,
+                                                       const std::string& now_iso) {
+    std::map<int, models::Meeting> by_key;
+    for (const auto& session : sessions) {
+        // Drop not-yet-run sessions (ISO strings sort chronologically; compare
+        // the leading "YYYY-MM-DDTHH:MM:SS", ignoring any timezone suffix).
+        if (!session.date_start.empty() && session.date_start.substr(0, 19) > now_iso) {
+            continue;
+        }
+        auto& meeting = by_key[session.meeting_key];
+        meeting.meeting_key = session.meeting_key;
+        if (meeting.circuit_short_name.empty()) {
+            meeting.circuit_short_name = session.circuit_short_name;
+        }
+        if (meeting.country_name.empty()) {
+            meeting.country_name = session.country_name;
+        }
+        meeting.sessions.push_back(session);
+    }
+
+    std::vector<models::Meeting> meetings;
+    meetings.reserve(by_key.size());
+    for (auto& [_, meeting] : by_key) {
+        std::sort(meeting.sessions.begin(), meeting.sessions.end(),
+                  [](const auto& a, const auto& b) { return a.date_start < b.date_start; });
+        meeting.date_start = meeting.sessions.empty() ? "" : meeting.sessions.front().date_start;
+        meetings.push_back(std::move(meeting));
+    }
+    std::sort(meetings.begin(), meetings.end(),
+              [](const auto& a, const auto& b) { return a.date_start > b.date_start; });
+    return meetings;
 }
 
 std::vector<models::Lap> derive_driver_laps(const AppSnapshot& snapshot, int selected_driver_index) {
