@@ -46,7 +46,8 @@ MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
             selected_driver_ = core::clamp_driver_index(snapshot_, index);
             focused_panel_ = 0;
         },
-        [this] { return focused_panel_ == 0; });
+        [this] { return focused_panel_ == 0; },
+        [this] { return callbacks_.get_config ? callbacks_.get_config() : core::Config{}; });
 
     analytics_ = std::make_shared<AnalyticsComponent>(
         [this]() -> const core::AppSnapshot& { return snapshot_; },
@@ -71,8 +72,8 @@ MainComponent::MainComponent(core::AppState& state, Callbacks callbacks)
         [this]() -> const core::AppSnapshot& { return snapshot_; });
 
     options_ = std::make_shared<OptionsComponent>(
-        [this] { return callbacks_.get_refresh_interval ? callbacks_.get_refresh_interval() : 2; },
-        [this](int seconds) { if (callbacks_.set_refresh_interval) callbacks_.set_refresh_interval(seconds); },
+        [this] { return callbacks_.get_config ? callbacks_.get_config() : core::Config{}; },
+        [this](core::Config config) { if (callbacks_.update_config) callbacks_.update_config(std::move(config)); },
         [this] { options_open_ = false; });
 
     footer_ = std::make_shared<FooterComponent>(
@@ -95,31 +96,44 @@ ftxui::Element MainComponent::Render() {
     Element content = text("No data");
 
     if (current_tab_ == 0) {
-        auto left_column = vbox({
-            leaderboard_->Render() | flex_grow,
-            weather_.render(snapshot_.weather, focused_panel_ == 2) | size(HEIGHT, GREATER_THAN, 10),
-        });
+        const core::Config cfg = callbacks_.get_config ? callbacks_.get_config() : core::Config{};
 
-        const auto comparison = core::derive_comparison(snapshot_, selected_driver_);
-        auto right_column = vbox({
-            comparison_.render(comparison, focused_panel_ == 1) | flex_grow,
-            window(text(" SESSION INFO") | bold | color(Color::Cyan),
-                   vbox({
-                       hbox(text("Type: ") | color(Color::GrayLight), text(snapshot_.session.session_type)),
-                       hbox(text("Country: ") | color(Color::GrayLight),
-                            text(snapshot_.session.country_name.empty() ? "--" : snapshot_.session.country_name)),
-                       hbox(text("Circuit: ") | color(Color::GrayLight),
-                            text(snapshot_.session.circuit_short_name.empty() ? "--" : snapshot_.session.circuit_short_name)),
-                       hbox(text("Session key: ") | color(Color::GrayLight),
-                            text(std::to_string(snapshot_.session.session_key))),
-                   })) |
-                color(focused_panel_ == 3 ? Color::Yellow : Color::BlueLight) | size(HEIGHT, GREATER_THAN, 10),
-        });
+        Elements left_items;
+        left_items.push_back(leaderboard_->Render() | flex_grow);
+        if (cfg.show_weather) {
+            left_items.push_back(weather_.render(snapshot_.weather, focused_panel_ == 2) |
+                                 size(HEIGHT, GREATER_THAN, 10));
+        }
+        auto left_column = vbox(std::move(left_items));
 
-        content = hbox({
-            left_column | flex_grow,
-            right_column | flex_grow,
-        }) | flex;
+        Elements right_items;
+        if (cfg.show_comparison) {
+            const auto comparison = core::derive_comparison(snapshot_, selected_driver_);
+            right_items.push_back(comparison_.render(comparison, focused_panel_ == 1) | flex_grow);
+        }
+        if (cfg.show_session_info) {
+            right_items.push_back(
+                window(text(" SESSION INFO") | bold | color(Color::Cyan),
+                       vbox({
+                           hbox(text("Type: ") | color(Color::GrayLight), text(snapshot_.session.session_type)),
+                           hbox(text("Country: ") | color(Color::GrayLight),
+                                text(snapshot_.session.country_name.empty() ? "--" : snapshot_.session.country_name)),
+                           hbox(text("Circuit: ") | color(Color::GrayLight),
+                                text(snapshot_.session.circuit_short_name.empty() ? "--" : snapshot_.session.circuit_short_name)),
+                           hbox(text("Session key: ") | color(Color::GrayLight),
+                                text(std::to_string(snapshot_.session.session_key))),
+                       })) |
+                color(focused_panel_ == 3 ? Color::Yellow : Color::BlueLight) | size(HEIGHT, GREATER_THAN, 10));
+        }
+
+        if (right_items.empty()) {
+            content = left_column | flex;  // no right-column panels: leaderboard fills the width
+        } else {
+            content = hbox({
+                          left_column | flex_grow,
+                          vbox(std::move(right_items)) | flex_grow,
+                      }) | flex;
+        }
     } else if (current_tab_ == 1) {
         content = analytics_->Render();
     } else if (current_tab_ == 2) {

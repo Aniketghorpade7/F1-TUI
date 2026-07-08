@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/app_state.h"
+#include "core/config.h"
 
 #include <ftxui/component/component_base.hpp>
 #include <ftxui/screen/box.hpp>
@@ -19,7 +20,8 @@ public:
     LeaderboardComponent(std::function<const core::AppSnapshot&()> snapshot,
                          std::function<int()> selected_index,
                          std::function<void(int)> on_select,
-                         std::function<bool()> focused);
+                         std::function<bool()> focused,
+                         std::function<core::Config()> config);
 
     ftxui::Element Render() override;
     bool OnEvent(ftxui::Event event) override;
@@ -31,6 +33,7 @@ private:
     std::function<int()> selected_index_;
     std::function<void(int)> on_select_;
     std::function<bool()> focused_;
+    std::function<core::Config()> config_;
 
     int scroll_offset_{0};
     int visible_rows_{20};

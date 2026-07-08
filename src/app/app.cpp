@@ -123,8 +123,8 @@ int App::run() {
             .quit = [&screen] { screen.Exit(); },
             .refresh_now = [this] { refresh_requested_.store(true); },
             .select_session = [this](std::string session_key) { select_session(std::move(session_key)); },
-            .get_refresh_interval = [this] { return refresh_interval_s_.load(); },
-            .set_refresh_interval = [this](int seconds) { set_refresh_interval(seconds); },
+            .get_config = [this] { return get_config(); },
+            .update_config = [this](core::Config config) { update_config(std::move(config)); },
         });
 
     screen.Loop(main_component);
@@ -145,12 +145,20 @@ void App::select_session(std::string session_key) {
     refresh_requested_.store(true);
 }
 
-void App::set_refresh_interval(int seconds) {
-    seconds = std::clamp(seconds, 1, 10);
-    refresh_interval_s_.store(seconds);
-    config_.refresh_interval_seconds = seconds;
-    core::save_config(config_);
-    refresh_requested_.store(true);  // apply the new cadence promptly
+core::Config App::get_config() {
+    const std::lock_guard lock{config_mutex_};
+    return config_;
+}
+
+void App::update_config(core::Config config) {
+    config.refresh_interval_seconds = std::clamp(config.refresh_interval_seconds, 1, 10);
+    {
+        const std::lock_guard lock{config_mutex_};
+        config_ = config;
+    }
+    refresh_interval_s_.store(config.refresh_interval_seconds);
+    core::save_config(config);
+    refresh_requested_.store(true);  // apply any cadence change promptly
 }
 
 bool App::network_pass(std::stop_token stop_token) {

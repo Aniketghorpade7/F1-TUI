@@ -67,14 +67,16 @@ private:
     void log_request(const std::string& endpoint_path);
     [[nodiscard]] std::string current_session_key();
     void select_session(std::string session_key);
-    void set_refresh_interval(int seconds);
+    [[nodiscard]] core::Config get_config();
+    void update_config(core::Config config);
 
     api::ApiClient api_client_;
     parser::OpenF1Parser parser_;
     core::AppState state_;
-    core::Config config_;
+    std::mutex config_mutex_;
+    core::Config config_;  // guarded by config_mutex_ (read/written by the UI thread)
     std::atomic_bool refresh_requested_{true};
-    std::atomic_int refresh_interval_s_{2};  // hot-path cadence base; UI-adjustable
+    std::atomic_int refresh_interval_s_{2};  // hot-path cadence base, read by the network thread
 
     // Written by the UI thread (session selector), read by the network thread.
     std::mutex session_key_mutex_;

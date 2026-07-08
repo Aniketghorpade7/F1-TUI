@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/app_state.h"
+#include "core/config.h"
 #include "ui/components/analytics_component.h"
 #include "ui/components/footer_component.h"
 #include "ui/components/leaderboard_component.h"
@@ -30,8 +31,8 @@ public:
         std::function<void()> quit;
         std::function<void()> refresh_now;
         std::function<void(std::string)> select_session;  // session key
-        std::function<int()> get_refresh_interval;
-        std::function<void(int)> set_refresh_interval;
+        std::function<core::Config()> get_config;
+        std::function<void(core::Config)> update_config;
     };
 
     MainComponent(core::AppState& state, Callbacks callbacks);

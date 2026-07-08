@@ -38,6 +38,14 @@ Config load_config() {
         const auto json = nlohmann::json::parse(in);
         config.refresh_interval_seconds =
             std::clamp(json.value("refresh_interval_seconds", config.refresh_interval_seconds), 1, 10);
+        config.show_weather = json.value("show_weather", config.show_weather);
+        config.show_comparison = json.value("show_comparison", config.show_comparison);
+        config.show_session_info = json.value("show_session_info", config.show_session_info);
+        config.col_gap = json.value("col_gap", config.col_gap);
+        config.col_interval = json.value("col_interval", config.col_interval);
+        config.col_last_lap = json.value("col_last_lap", config.col_last_lap);
+        config.col_best_lap = json.value("col_best_lap", config.col_best_lap);
+        config.col_tyre = json.value("col_tyre", config.col_tyre);
     } catch (...) {
         return Config{};  // malformed: silently fall back to defaults
     }
@@ -51,6 +59,14 @@ void save_config(const Config& config) {
 
         nlohmann::json json;
         json["refresh_interval_seconds"] = config.refresh_interval_seconds;
+        json["show_weather"] = config.show_weather;
+        json["show_comparison"] = config.show_comparison;
+        json["show_session_info"] = config.show_session_info;
+        json["col_gap"] = config.col_gap;
+        json["col_interval"] = config.col_interval;
+        json["col_last_lap"] = config.col_last_lap;
+        json["col_best_lap"] = config.col_best_lap;
+        json["col_tyre"] = config.col_tyre;
 
         const auto final_path = config_file();
         const auto tmp_path = final_path.string() + ".tmp";
