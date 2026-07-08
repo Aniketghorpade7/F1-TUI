@@ -1,6 +1,7 @@
 #include "ui/components/analytics_component.h"
 
 #include "models/time_utils.h"
+#include "ui/theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <ftxui/dom/canvas.hpp>
 #include <ftxui/dom/elements.hpp>
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -143,6 +145,25 @@ ftxui::Element AnalyticsComponent::Render() {
             auto [x1, y1] = to_canvas(coords.back().first, coords.back().second);
             auto [x2, y2] = to_canvas(coords.front().first, coords.front().second);
             map_canvas.DrawPointLine(x1, y1, x2, y2, Color::Cyan);
+
+            // Live car dots (empty for historical/idle sessions): team-colored,
+            // with the selected driver ringed in white.
+            const int selected = selected_driver_number_();
+            std::map<int, std::string> colour_by_driver;
+            for (const auto& d : snapshot.leaderboard) {
+                colour_by_driver[d.driver_number] = d.team_colour;
+            }
+            for (const auto& [driver, xy] : snapshot.car_positions) {
+                auto [cx, cy] = to_canvas(xy.first, xy.second);
+                const auto colour = theme::team_color(colour_by_driver.count(driver) ? colour_by_driver[driver]
+                                                                                     : std::string{});
+                if (driver == selected) {
+                    map_canvas.DrawPointCircle(cx, cy, 2, Color::White);
+                    map_canvas.DrawBlock(cx, cy, true, colour);
+                } else {
+                    map_canvas.DrawBlock(cx, cy, true, colour);
+                }
+            }
         }
     }
 

@@ -247,6 +247,7 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         .driver_standings = {},
         .constructor_standings = {},
         .track_coordinates = {},
+        .car_positions = {},
         .historical_sessions = {}
     };
 }
@@ -294,6 +295,19 @@ std::vector<std::pair<float, float>> OpenF1Parser::parse_location(const std::str
         }
     }
     return coordinates;
+}
+
+std::map<int, std::pair<float, float>> OpenF1Parser::parse_car_positions(const std::string& location_json) const {
+    std::map<int, std::pair<float, float>> positions;
+    for (const auto& item : parse_array(location_json, "location")) {
+        const auto driver_number = optional_number<int>(item, "driver_number");
+        const auto x = optional_number<float>(item, "x");
+        const auto y = optional_number<float>(item, "y");
+        if (driver_number.has_value() && x.has_value() && y.has_value()) {
+            positions[*driver_number] = {*x, *y};  // chronological: last sample wins
+        }
+    }
+    return positions;
 }
 
 std::vector<models::Session> OpenF1Parser::parse_sessions(const std::string& sessions_json) const {

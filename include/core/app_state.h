@@ -8,6 +8,7 @@
 #include "models/standings.h"
 
 #include <chrono>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -35,6 +36,7 @@ struct AppSnapshot {
     std::vector<models::ConstructorStanding> constructor_standings;
     bool standings_ready{false};  // false until the season aggregation completes
     std::vector<std::pair<float, float>> track_coordinates;
+    std::map<int, std::pair<float, float>> car_positions;  // driver_number -> x,y (live only)
     std::vector<models::Session> historical_sessions;
 };
 

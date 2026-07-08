@@ -34,6 +34,7 @@ constexpr auto k_full_fetch_timeout = std::chrono::seconds{20};  // one-time lar
 constexpr auto k_intervals_window_s = 15 * 60;                // recent-data window
 constexpr auto k_outline_start_offset_s = 10 * 60;            // track outline sample window
 constexpr auto k_outline_window_s = 2 * 60;
+constexpr auto k_live_location_window_s = 5;                  // recent car-position window
 
 constexpr auto k_never = std::chrono::steady_clock::time_point::max();
 
@@ -88,6 +89,7 @@ App::App() {
         {Endpoint::Position, seconds{12}, {}},
         {Endpoint::Intervals, seconds{6}, {}},
         {Endpoint::Location, seconds{0}, {}},
+        {Endpoint::LiveLocation, seconds{12}, {}},  // live dots; skipped on historical
         // SessionResult is not a per-session job: season standings are
         // aggregated separately (fetch_next_standings) from spare budget.
     };
@@ -219,6 +221,7 @@ bool App::execute_job(Job& job, const std::string& session_key) {
     // A 404 on the recent-window intervals refresh specifically means the live
     // session has gone quiet, which drives idle mode (other 404s just park).
     bool windowed_intervals = false;
+    bool no_results_clears_dots = false;  // LiveLocation 404 => no dots this cycle
 
     switch (job.endpoint) {
         case Endpoint::SessionsList:
@@ -260,6 +263,19 @@ bool App::execute_job(Job& job, const std::string& session_key) {
             query.emplace("date<", iso_add(*start, k_outline_start_offset_s + k_outline_window_s));
             break;
         }
+        case Endpoint::LiveLocation:
+            // Live car positions: only for the current session, and only while
+            // it is actually running (idle sessions get no dots). Recent window
+            // keeps the payload tiny; 404 (no recent samples) clears the dots.
+            if (session_key != "latest" || session_idle_) {
+                car_positions_.clear();
+                job.next_due = k_never;
+                return false;
+            }
+            endpoint_path = "/location";
+            query.emplace("date>", utc_now_iso(-k_live_location_window_s));
+            no_results_clears_dots = true;
+            break;
     }
 
     state_.set_loading(true);
@@ -285,6 +301,10 @@ bool App::execute_job(Job& job, const std::string& session_key) {
             if (windowed_intervals) {
                 session_idle_ = true;
                 job.next_due = now + k_idle_probe;
+            } else if (no_results_clears_dots) {
+                car_positions_.clear();
+                job.next_due = now + job.live_period;  // keep polling; cars may reappear
+                publish_snapshot(session_key);
             } else {
                 job.next_due = now + k_park_delay;
             }
@@ -343,6 +363,9 @@ bool App::execute_job(Job& job, const std::string& session_key) {
             case Endpoint::Location:
                 track_coordinates_ = parser_.parse_location(body);
                 break;
+            case Endpoint::LiveLocation:
+                car_positions_ = parser_.parse_car_positions(body);
+                break;
             case Endpoint::Sessions:
                 if (live) {
                     detect_session_rollover(body);
@@ -390,6 +413,7 @@ bool App::publish_snapshot(const std::string& session_key) {
     }
     snapshot.pit_stops = pit_stops_;
     snapshot.track_coordinates = track_coordinates_;
+    snapshot.car_positions = car_positions_;
     snapshot.historical_sessions = historical_sessions_;
     snapshot.is_historical = session_key != "latest";
 
@@ -519,6 +543,7 @@ void App::handle_session_change(const std::string& session_key) {
     bodies_.clear();
     pit_stops_.clear();
     track_coordinates_.clear();
+    car_positions_.clear();
     for (auto& job : jobs_) {
         if (job.endpoint != Endpoint::SessionsList) {
             job.next_due = {};

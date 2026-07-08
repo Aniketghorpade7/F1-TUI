@@ -40,6 +40,7 @@ private:
         Position,
         Intervals,      // hottest data: the GAP column
         Location,       // track outline, static per session
+        LiveLocation,   // all cars' latest x,y (live sessions only), for dots
     };
 
     struct Job {
@@ -88,6 +89,7 @@ private:
     int live_session_key_seen_{0};
     std::vector<models::Session> historical_sessions_;
     std::vector<std::pair<float, float>> track_coordinates_;
+    std::map<int, std::pair<float, float>> car_positions_;  // live dots
     std::vector<models::PitStop> pit_stops_;
     std::string request_log_path_;  // from F1DASH_REQUEST_LOG, empty = off
 
