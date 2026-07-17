@@ -48,6 +48,12 @@ bool is_no_results(const std::string& message) {
     return message.find("404") != std::string::npos;
 }
 
+// OpenF1 returns 401 when anonymous access is blocked (e.g. its live-session
+// lockout). That's the signal to fall back to Jolpica for standings.
+bool is_auth_error(const std::string& message) {
+    return message.find("401") != std::string::npos || message.find("403") != std::string::npos;
+}
+
 // Parse the first 19 chars of an ISO timestamp ("2026-07-05T14:00:00"), add
 // an offset, and format back. OpenF1 timestamps are UTC.
 std::string iso_add(const std::string& iso, long offset_seconds) {
@@ -177,6 +183,15 @@ bool App::network_pass(std::stop_token stop_token) {
     }
 
     const auto now = std::chrono::steady_clock::now();
+
+    // Jolpica standings fallback: once OpenF1 has denied access, fetch the
+    // standings from the ungated Jolpica host straight away (a one-time pair of
+    // requests on a separate host, so it runs even while OpenF1 jobs are
+    // failing/retrying and doesn't touch the OpenF1 budget).
+    if (standings_use_jolpica_ && !standings_ready_ && now >= standings_retry_at_) {
+        return fetch_jolpica_standings();
+    }
+
     Job* due = nullptr;
     for (auto& job : jobs_) {
         if (job.next_due > now) {
@@ -334,10 +349,16 @@ bool App::execute_job(Job& job, const std::string& session_key) {
             return false;
         }
         ++consecutive_failures_;
+        // OpenF1 blocking anonymous access → serve standings from Jolpica.
+        if (is_auth_error(message) && !standings_ready_) {
+            standings_use_jolpica_ = true;
+        }
         if (is_rate_limit(message)) {
             cooldown_until_ = now + k_rate_limit_cooldown;
             throttle_until_ = now + k_throttle_window;
             state_.set_error(message + " - cooling down for 60s", consecutive_failures_);
+        } else if (is_auth_error(message)) {
+            state_.set_error(message + " (OpenF1 restricts access during live sessions)", consecutive_failures_);
         } else {
             state_.set_error(message, consecutive_failures_);
         }
@@ -423,8 +444,10 @@ bool App::publish_snapshot(const std::string& session_key) {
     // keep the previous snapshot until it arrives. Every other endpoint is
     // optional — some sessions (e.g. practice) have no position or interval
     // data, and requiring all of them would leave such sessions never
-    // displaying. Missing bodies parse as empty arrays.
-    if (bodies_.find(Endpoint::Drivers) == bodies_.end()) {
+    // displaying. Missing bodies parse as empty arrays. Exception: if standings
+    // are ready (e.g. via the Jolpica fallback during an OpenF1 lockout), we
+    // publish anyway so the Standings tab shows data even with no live feed.
+    if (bodies_.find(Endpoint::Drivers) == bodies_.end() && !standings_ready_) {
         return false;
     }
     const auto body_or_empty = [this](Endpoint endpoint) -> const std::string& {
@@ -517,9 +540,15 @@ bool App::fetch_next_standings() {
                 constructor_points_[info->second.team_name] += points;
             }
         }
-    } catch (...) {
-        // A session with no result (or a transient error) just contributes
-        // nothing; keep going rather than blocking the whole aggregation.
+    } catch (const std::exception& error) {
+        if (is_auth_error(error.what())) {
+            // OpenF1 locked us out mid-aggregation: switch to Jolpica for the
+            // whole standings rather than returning a partial season.
+            standings_use_jolpica_ = true;
+            standings_queue_.clear();
+            return false;
+        }
+        // Otherwise a single session with no result just contributes nothing.
     }
 
     if (standings_queue_.empty()) {
@@ -567,6 +596,85 @@ void App::compute_standings() {
     for (std::size_t i = 0; i < constructor_standings_.size(); ++i) {
         constructor_standings_[i].position = static_cast<int>(i) + 1;
     }
+}
+
+std::string App::team_colour_for(const std::string& team_name) const {
+    // OpenF1 and Jolpica name teams slightly differently ("Red Bull Racing" vs
+    // "Red Bull"), so match by containment either way against known colours.
+    for (const auto& [_, d] : driver_directory_) {
+        if (d.team_name.empty() || d.team_colour.empty()) {
+            continue;
+        }
+        if (d.team_name == team_name || d.team_name.find(team_name) != std::string::npos ||
+            team_name.find(d.team_name) != std::string::npos) {
+            return d.team_colour;
+        }
+    }
+    return {};  // unknown: the theme falls back to a neutral colour
+}
+
+bool App::fetch_jolpica_standings() {
+    std::tm tm{};
+    const std::time_t t = std::time(nullptr);
+    platform::gmtime_utc(t, tm);
+
+    const auto fetch_year = [this](const std::string& year,
+                                   std::vector<models::DriverStanding>& drivers,
+                                   std::vector<models::ConstructorStanding>& constructors) -> bool {
+        const auto ds = standings_client_.get("/" + year + "/driverStandings.json", {}).body;
+        std::this_thread::sleep_for(k_request_spacing);
+        const auto cs = standings_client_.get("/" + year + "/constructorStandings.json", {}).body;
+
+        const auto dj = nlohmann::json::parse(ds);
+        const auto& dlists = dj["MRData"]["StandingsTable"]["StandingsLists"];
+        if (dlists.empty()) {
+            return false;  // season has no data yet
+        }
+        for (const auto& s : dlists[0]["DriverStandings"]) {
+            models::DriverStanding d;
+            d.position = std::stoi(s.value("position", std::string{"0"}));
+            d.points = static_cast<int>(std::stod(s.value("points", std::string{"0"})));
+            const auto& drv = s["Driver"];
+            d.driver_name = drv.value("givenName", "") + " " + drv.value("familyName", "");
+            if (s.contains("Constructors") && !s["Constructors"].empty()) {
+                d.team_name = s["Constructors"].back().value("name", "");
+            }
+            d.team_colour = team_colour_for(d.team_name);
+            drivers.push_back(d);
+        }
+
+        const auto cjson = nlohmann::json::parse(cs);
+        const auto& clists = cjson["MRData"]["StandingsTable"]["StandingsLists"];
+        if (!clists.empty()) {
+            for (const auto& s : clists[0]["ConstructorStandings"]) {
+                models::ConstructorStanding c;
+                c.position = std::stoi(s.value("position", std::string{"0"}));
+                c.points = static_cast<int>(std::stod(s.value("points", std::string{"0"})));
+                c.team_name = s["Constructor"].value("name", "");
+                c.team_colour = team_colour_for(c.team_name);
+                constructors.push_back(c);
+            }
+        }
+        return true;
+    };
+
+    try {
+        std::vector<models::DriverStanding> drivers;
+        std::vector<models::ConstructorStanding> constructors;
+        // Current year, falling back to last year early in a new season.
+        if (!fetch_year(std::to_string(tm.tm_year + 1900), drivers, constructors)) {
+            drivers.clear();
+            constructors.clear();
+            fetch_year(std::to_string(tm.tm_year + 1900 - 1), drivers, constructors);
+        }
+        driver_standings_ = std::move(drivers);
+        constructor_standings_ = std::move(constructors);
+        standings_ready_ = true;
+    } catch (...) {
+        standings_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds{60};
+        return false;  // Jolpica hiccup: try again in a minute
+    }
+    return publish_snapshot(current_session_key());
 }
 
 void App::handle_session_change(const std::string& session_key) {

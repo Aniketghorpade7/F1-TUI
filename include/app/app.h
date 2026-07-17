@@ -59,6 +59,8 @@ private:
     void maybe_queue_standings();
     bool fetch_next_standings();
     void compute_standings();
+    bool fetch_jolpica_standings();
+    [[nodiscard]] std::string team_colour_for(const std::string& team_name) const;
     void handle_session_change(const std::string& session_key);
     void detect_session_rollover(const std::string& sessions_body);
     void mark_due(std::initializer_list<Endpoint> endpoints);
@@ -71,6 +73,10 @@ private:
     void update_config(core::Config config);
 
     api::ApiClient api_client_;
+    // Jolpica (Ergast-compatible) is a separate, free, ungated host used as a
+    // fallback for standings when OpenF1 refuses anonymous access (e.g. its
+    // live-session 401 lockout).
+    api::ApiClient standings_client_{"https://api.jolpi.ca/ergast/f1"};
     parser::OpenF1Parser parser_;
     core::AppState state_;
     std::mutex config_mutex_;
@@ -103,6 +109,8 @@ private:
     std::deque<std::string> standings_queue_;  // session keys still to fetch
     bool standings_queued_{false};
     bool standings_ready_{false};
+    bool standings_use_jolpica_{false};  // OpenF1 denied access; fall back to Jolpica
+    std::chrono::steady_clock::time_point standings_retry_at_{};  // Jolpica retry gate
     std::map<int, int> driver_points_;             // driver_number -> season points
     std::map<std::string, int> constructor_points_;  // team_name -> season points
     std::map<int, models::Driver> driver_directory_;  // driver_number -> identity/colour

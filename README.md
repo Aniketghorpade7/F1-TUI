@@ -8,7 +8,7 @@ A btop-inspired, fully interactive Formula 1 timing dashboard for the terminal, 
 
 - **Live Timing** — broadcast-style leaderboard with team colours, official tyre-compound colours, position-change arrows (vs. race start), and purple/green lap times; a weather panel, a driver comparison panel, and session info.
 - **Analytics** — scrollable lap history and pit-stop log, plus a circuit map that sizes itself to the terminal and shows live car positions as team-coloured dots during a running session.
-- **Standings** — real driver and constructor championship tables, aggregated from the season's race and sprint results.
+- **Standings** — real driver and constructor championship tables, aggregated from the season's race and sprint results, with an automatic fallback to the free [Jolpica](https://jolpi.ca) API so the tab keeps working even when OpenF1 locks anonymous access during a live session.
 - **Two-level session selector** — pick a Grand Prix weekend, then any session (practice, qualifying, sprint, race), across recent seasons.
 - **Fully interactive** — click tabs, rows, and footer buttons; scroll with the mouse wheel or `PgUp`/`PgDn`; hover highlights; a help overlay; and an options menu (refresh rate, panel visibility, column toggles) persisted to a config file.
 - **Honest status** — a `LIVE` / `HISTORICAL` / `SYNCING` badge and a connection-loss banner when the network drops.
