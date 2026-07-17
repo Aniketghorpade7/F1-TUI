@@ -16,9 +16,15 @@ std::filesystem::path config_dir() {
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg != nullptr && xdg[0] != '\0') {
         return std::filesystem::path{xdg} / "f1dash";
     }
+#ifdef _WIN32
+    if (const char* appdata = std::getenv("APPDATA"); appdata != nullptr && appdata[0] != '\0') {
+        return std::filesystem::path{appdata} / "f1dash";
+    }
+#else
     if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
         return std::filesystem::path{home} / ".config" / "f1dash";
     }
+#endif
     return std::filesystem::path{".config"} / "f1dash";
 }
 
